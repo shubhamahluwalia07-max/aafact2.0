@@ -203,6 +203,7 @@ class BoneViewer3D {
   ---------------------------------------------------- */
   loadSegmentedMeshes(urlsOrGeometries, onLoadedCallback, onErrorCallback) {
     this.clearMeshGroup(this.segmentsGroup);
+    this.transportDisplacement = 0;
     this.boneGroup.visible = false;
     this.segmentsGroup.visible = true;
     this.visibleLayers.segments = true;

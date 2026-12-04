@@ -206,6 +206,7 @@ def slice_bone():
         defect_length_pct = float(data.get('defect_length_pct', 25.0))
         corticotomy_pct = float(data.get('corticotomy_pct', 75.0))
         saw_kerf_mm = float(data.get('saw_kerf_mm', 0.0))
+        docking_gap_mm = float(data.get('docking_gap_mm', 5.0))
 
         res = execute_corticotomy_slicing(
             aligned_stl_path=aligned_path,
@@ -214,7 +215,8 @@ def slice_bone():
             defect_start_pct=defect_start_pct,
             defect_length_pct=defect_length_pct,
             corticotomy_pct=corticotomy_pct,
-            saw_kerf_mm=saw_kerf_mm
+            saw_kerf_mm=saw_kerf_mm,
+            docking_gap_mm=docking_gap_mm
         )
 
         # Add mesh URLs for 3D viewer

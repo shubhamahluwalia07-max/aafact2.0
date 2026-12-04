@@ -201,7 +201,8 @@ def execute_corticotomy_slicing(
     defect_start_pct: float,
     defect_length_pct: float,
     corticotomy_pct: float,
-    saw_kerf_mm: float = 0.0
+    saw_kerf_mm: float = 0.0,
+    docking_gap_mm: float = 5.0
 ) -> dict:
     """
     Module 2 Corticotomy & Defect Slicing Engine.
@@ -265,8 +266,9 @@ def execute_corticotomy_slicing(
     z_defect_end = - (defect_end_pct / 100.0) * ttl_mm
     z_corticotomy = - (corticotomy_pct / 100.0) * ttl_mm
 
-    # Kerf offset
+    # Kerf offset and docking clearance
     half_kerf = max(0.0, float(saw_kerf_mm)) / 2.0
+    docking_gap_mm = max(0.0, float(docking_gap_mm))
 
     z_mesh_min = float(mesh.bounds[0][2])
     z_mesh_max = float(mesh.bounds[1][2])
@@ -325,25 +327,61 @@ def execute_corticotomy_slicing(
     transport_mesh = finalize_segment_mesh(transport_mesh)
     distal_mesh = finalize_segment_mesh(distal_mesh)
 
+    # Compute axial Z-gap between facing cut surfaces of proximal and transport
+    prox_z_min = float(proximal_mesh.bounds[0][2])
+    prox_z_max = float(proximal_mesh.bounds[1][2])
+    trans_z_min = float(transport_mesh.bounds[0][2])
+    trans_z_max = float(transport_mesh.bounds[1][2])
+
+    if prox_z_min >= trans_z_max:
+        gap_mm = prox_z_min - trans_z_max
+        sign = 1.0
+    else:
+        gap_mm = trans_z_min - prox_z_max
+        sign = -1.0
+    gap_mm = max(0.0, float(gap_mm))
+
+    stage_1_dz = 0.0
+    stage_2_dz = sign * (0.5 * gap_mm)
+    stage_3_dz = sign * max(0.0, gap_mm - docking_gap_mm)
+
     # Target filenames as required
     prox_filename = f"proximal_{clean_base}"
     trans_filename = f"transport_{clean_base}"
     dist_filename = f"distal_{clean_base}"
+    stage1_filename = f"transport_stage1_0pct_{clean_base}"
+    stage2_filename = f"transport_stage2_50pct_{clean_base}"
+    stage3_filename = f"transport_stage3_docking_{clean_base}"
 
     prox_path = os.path.join(output_dir, prox_filename)
     trans_path = os.path.join(output_dir, trans_filename)
     dist_path = os.path.join(output_dir, dist_filename)
+    stage1_path = os.path.join(output_dir, stage1_filename)
+    stage2_path = os.path.join(output_dir, stage2_filename)
+    stage3_path = os.path.join(output_dir, stage3_filename)
 
     proximal_mesh.export(prox_path)
     transport_mesh.export(trans_path)
     distal_mesh.export(dist_path)
 
-    # Create ZIP archive
+    for dz, stage_path in (
+        (stage_1_dz, stage1_path),
+        (stage_2_dz, stage2_path),
+        (stage_3_dz, stage3_path),
+    ):
+        stage_mesh = transport_mesh.copy()
+        if dz != 0.0:
+            stage_mesh.apply_translation([0.0, 0.0, float(dz)])
+        stage_mesh.export(stage_path)
+
+    # Create ZIP archive containing proximal, 3 transport stages, and distal
     zip_filename = f"cut_segments_{stem}.zip"
     zip_path = os.path.join(output_dir, zip_filename)
     with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
         zipf.write(prox_path, arcname=prox_filename)
-        zipf.write(trans_path, arcname=trans_filename)
+        zipf.write(stage1_path, arcname=stage1_filename)
+        zipf.write(stage2_path, arcname=stage2_filename)
+        zipf.write(stage3_path, arcname=stage3_filename)
         zipf.write(dist_path, arcname=dist_filename)
 
     # Metrics
@@ -404,5 +442,24 @@ def execute_corticotomy_slicing(
         'zip_archive': {
             'filename': zip_filename,
             'download_url': f"/api/download/cut_segments/{zip_filename}"
+        },
+        'transport_stages': {
+            'gap_mm': round(gap_mm, 4),
+            'docking_gap_mm': round(docking_gap_mm, 4),
+            'dz': {
+                'stage_1': round(stage_1_dz, 4),
+                'stage_2': round(stage_2_dz, 4),
+                'stage_3': round(stage_3_dz, 4),
+            },
+            'filenames': {
+                'stage_1': stage1_filename,
+                'stage_2': stage2_filename,
+                'stage_3': stage3_filename,
+            },
+            'download_urls': {
+                'stage_1': f"/api/download/cut_segments/{stage1_filename}",
+                'stage_2': f"/api/download/cut_segments/{stage2_filename}",
+                'stage_3': f"/api/download/cut_segments/{stage3_filename}",
+            },
         }
     }

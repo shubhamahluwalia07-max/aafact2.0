@@ -266,6 +266,14 @@
               <span style="font-size: 11px; color: var(--text-muted);">mm</span>
             </div>
           </div>
+
+          <div class="metric-row">
+            <label class="metric-label" for="input-docking-gap-mm">Docking Gap (mm)</label>
+            <div style="display: flex; align-items: center; gap: 4px;">
+              <input type="number" id="input-docking-gap-mm" class="slider-val-input" min="0" step="0.5" value="5">
+              <span style="font-size: 11px; color: var(--text-muted);">mm</span>
+            </div>
+          </div>
         </div>
 
         <!-- Dynamic Plane Ordering Schematic -->
@@ -302,6 +310,11 @@
           <p style="font-size: 12px; color: var(--text-muted);">
             Three isolated solid segments exported to <code>outputs/cut_segments/</code>. All surfaces capped into watertight manifold solids.
           </p>
+          <div id="transport-stage-toggle" class="lat-selector" style="display: none;">
+            <button type="button" class="lat-option active" data-stage="stage_1">Stage 1 (0%)</button>
+            <button type="button" class="lat-option" data-stage="stage_2">Stage 2 (50%)</button>
+            <button type="button" id="btn-stage-3" class="lat-option" data-stage="stage_3">Stage 3 (5mm)</button>
+          </div>
           <div style="display: flex; gap: 8px; margin-top: 4px;">
             <a id="btn-download-zip" class="btn-primary" style="flex: 1; text-align: center; text-decoration: none;" download>
               Download All (ZIP Archive)

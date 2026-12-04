@@ -27,6 +27,8 @@ document.addEventListener('DOMContentLoaded', () => {
     defectLengthPct: 25.0,
     corticotomyPct: 75.0,
     sawKerfMm: 0.0,
+    dockingGapMm: 5.0,
+    activeTransportStage: 'stage_1',
     
     // Slicing Results
     sliceData: null
@@ -88,6 +90,7 @@ document.addEventListener('DOMContentLoaded', () => {
     inputCorticotomyMm: document.getElementById('input-corticotomy-mm'),
     
     inputSawKerfMm: document.getElementById('input-saw-kerf-mm'),
+    inputDockingGapMm: document.getElementById('input-docking-gap-mm'),
     planeOrderingBadge: document.getElementById('plane-ordering-badge'),
     schematicProximal: document.getElementById('schematic-proximal'),
     schematicTransport: document.getElementById('schematic-transport'),
@@ -97,6 +100,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Module 3 Elements
     segmentCards: document.getElementById('segment-cards-container'),
+    transportStageToggle: document.getElementById('transport-stage-toggle'),
+    btnStage3: document.getElementById('btn-stage-3'),
     btnDownloadZip: document.getElementById('btn-download-zip'),
     btnStartNewCase: document.getElementById('btn-start-new-case'),
 
@@ -582,6 +587,13 @@ document.addEventListener('DOMContentLoaded', () => {
     state.sawKerfMm = Math.max(0, parseFloat(e.target.value) || 0);
   });
 
+  // Docking Gap Listener
+  els.inputDockingGapMm.addEventListener('change', (e) => {
+    const parsedGap = parseFloat(e.target.value);
+    state.dockingGapMm = Number.isFinite(parsedGap) ? Math.max(0, parsedGap) : 5.0;
+    e.target.value = state.dockingGapMm;
+  });
+
   // Manual TTL Edit Listener
   els.ttlInputModule2.addEventListener('change', (e) => {
     const newTtl = parseFloat(e.target.value);
@@ -601,6 +613,9 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
+    const parsedGap = parseFloat(els.inputDockingGapMm.value);
+    state.dockingGapMm = Number.isFinite(parsedGap) ? Math.max(0, parsedGap) : 5.0;
+
     showLoading(true, "Executing Watertight Corticotomy & Manifold Planar Capping...");
 
     // If backend is active and rawGeometry is not strictly client-side, try API
@@ -615,7 +630,8 @@ document.addEventListener('DOMContentLoaded', () => {
             defect_start_pct: state.defectStartPct,
             defect_length_pct: state.defectLengthPct,
             corticotomy_pct: state.corticotomyPct,
-            saw_kerf_mm: state.sawKerfMm
+            saw_kerf_mm: state.sawKerfMm,
+            docking_gap_mm: state.dockingGapMm
           })
         });
         if (res.ok) {
@@ -633,6 +649,7 @@ document.addEventListener('DOMContentLoaded', () => {
               distal: resp.data.segments.distal.mesh_url
             };
             viewer.loadSegmentedMeshes(meshUrls, () => {
+              selectTransportStage('stage_1');
               els.transportSliderHud.classList.add('visible');
             });
             return;
@@ -655,7 +672,8 @@ document.addEventListener('DOMContentLoaded', () => {
         state.defectLengthPct,
         state.corticotomyPct,
         state.sawKerfMm,
-        state.alignedFilename || "bone_aligned.stl"
+        state.alignedFilename || "bone_aligned.stl",
+        state.dockingGapMm
       );
 
       showLoading(false);
@@ -664,6 +682,7 @@ document.addEventListener('DOMContentLoaded', () => {
       switchTab(3);
 
       viewer.loadSegmentedMeshes(sliceRes.geometries, () => {
+        selectTransportStage('stage_1');
         els.transportSliderHud.classList.add('visible');
       });
     } catch (err) {
@@ -688,6 +707,14 @@ document.addEventListener('DOMContentLoaded', () => {
     segmentsConfig.forEach(cfg => {
       const seg = data.segments[cfg.key];
       const m = seg.metrics;
+      const isTransport = cfg.key === 'transport';
+      const stages = data.transport_stages;
+      const downloadUrl = (isTransport && stages && stages.download_urls && stages.download_urls[state.activeTransportStage])
+        ? stages.download_urls[state.activeTransportStage]
+        : seg.download_url;
+      const downloadName = (isTransport && stages && stages.filenames && stages.filenames[state.activeTransportStage])
+        ? stages.filenames[state.activeTransportStage]
+        : seg.filename;
 
       const card = document.createElement('div');
       card.className = 'ui-card';
@@ -714,7 +741,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <span class="metric-val">${m.volume_cm3} cm³</span>
         </div>
         <div style="display: flex; gap: 8px; margin-top: 4px;">
-          <a href="${seg.download_url}" class="btn-success" style="flex: 1; text-align: center; justify-content: center;" download>
+          <a ${isTransport ? 'id="btn-download-transport-stl"' : ''} href="${downloadUrl}" download="${downloadName}" class="btn-success" style="flex: 1; text-align: center; justify-content: center;">
             Download STL
           </a>
         </div>
@@ -745,13 +772,56 @@ document.addEventListener('DOMContentLoaded', () => {
     `;
     els.segmentCards.appendChild(defectCard);
 
-    // Setup master zip download button
+    // Setup master zip download button & 3-stage transport toggle
+    if (data.transport_stages) {
+      const gapDisplay = Number(Number(data.transport_stages.docking_gap_mm).toFixed(2));
+      els.btnStage3.textContent = `Stage 3 (${gapDisplay}mm)`;
+      els.transportStageToggle.style.display = 'flex';
+      state.activeTransportStage = 'stage_1';
+      els.transportStageToggle.querySelectorAll('[data-stage]').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.stage === 'stage_1');
+      });
+    } else {
+      els.transportStageToggle.style.display = 'none';
+    }
     els.btnDownloadZip.href = data.zip_archive.download_url;
     els.tabBtn3.classList.remove('disabled');
   }
 
+  function selectTransportStage(stageKey) {
+    if (!state.sliceData || !state.sliceData.transport_stages) return;
+    const stages = state.sliceData.transport_stages;
+    const dz = Number((stages.dz && stages.dz[stageKey]) || 0);
+    state.activeTransportStage = stageKey;
+
+    els.transportStageToggle.querySelectorAll('[data-stage]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.stage === stageKey);
+    });
+
+    viewer.setTransportDisplacement(dz);
+    const maxBound = Math.max(120, Math.ceil(Math.abs(dz)));
+    els.transportOffsetSlider.min = -maxBound;
+    els.transportOffsetSlider.max = maxBound;
+    els.transportOffsetSlider.value = dz;
+    els.transportOffsetVal.textContent = `${dz >= 0 ? '+' : ''}${dz.toFixed(1)} mm`;
+
+    const transportBtn = document.getElementById('btn-download-transport-stl');
+    if (transportBtn && stages.download_urls && stages.download_urls[stageKey]) {
+      transportBtn.href = stages.download_urls[stageKey];
+      if (stages.filenames && stages.filenames[stageKey]) {
+        transportBtn.download = stages.filenames[stageKey];
+      }
+    }
+  }
+
+  els.transportStageToggle.querySelectorAll('[data-stage]').forEach((btn) => {
+    btn.addEventListener('click', () => selectTransportStage(btn.dataset.stage));
+  });
+
   els.btnStartNewCase.addEventListener('click', () => {
     switchTab(1);
+    els.transportStageToggle.style.display = 'none';
+    state.activeTransportStage = 'stage_1';
     els.transportSliderHud.classList.remove('visible');
     els.transportOffsetSlider.value = 0;
     els.transportOffsetVal.textContent = "0.0 mm";

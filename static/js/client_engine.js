@@ -622,7 +622,8 @@
     defect_length_pct,
     corticotomy_pct,
     saw_kerf_mm,
-    base_filename
+    base_filename,
+    docking_gap_mm = 5.0
   ) {
     ttl_mm = Number(ttl_mm) || 375.0;
     defect_start_pct = Math.max(1.0, Math.min(95.0, Number(defect_start_pct)));
@@ -694,23 +695,56 @@
     const prox_filename = `proximal_${clean_base}`;
     const trans_filename = `transport_${clean_base}`;
     const dist_filename = `distal_${clean_base}`;
+    const stage1_filename = `transport_stage1_0pct_${clean_base}`;
+    const stage2_filename = `transport_stage2_50pct_${clean_base}`;
+    const stage3_filename = `transport_stage3_docking_${clean_base}`;
     const zip_filename = `cut_segments_${stem}.zip`;
+
+    const dockingGap = Math.max(0.0, Number(docking_gap_mm ?? 5.0));
+    let gap_mm = 0.0;
+    let sign = 1.0;
+    if (proxMetrics.z_min >= transMetrics.z_max) {
+      gap_mm = proxMetrics.z_min - transMetrics.z_max;
+      sign = 1.0;
+    } else {
+      gap_mm = transMetrics.z_min - proxMetrics.z_max;
+      sign = -1.0;
+    }
+    gap_mm = Math.max(0.0, gap_mm);
+    const stage_1_dz = 0.0;
+    const stage_2_dz = sign * (0.5 * gap_mm);
+    const stage_3_dz = sign * Math.max(0.0, gap_mm - dockingGap);
+
+    function translateVerticesZ(srcVerts, dz) {
+      if (!dz) return srcVerts;
+      const out = new Float32Array(srcVerts.length);
+      for (let i = 0; i < srcVerts.length; i += 3) {
+        out[i] = srcVerts[i];
+        out[i + 1] = srcVerts[i + 1];
+        out[i + 2] = srcVerts[i + 2] + dz;
+      }
+      return out;
+    }
 
     const proxStl = ClientEngine.createBinarySTL(proxVerts);
     const transStl = ClientEngine.createBinarySTL(transVerts);
     const distStl = ClientEngine.createBinarySTL(distVerts);
+    const stage1Stl = ClientEngine.createBinarySTL(translateVerticesZ(transVerts, stage_1_dz));
+    const stage2Stl = ClientEngine.createBinarySTL(translateVerticesZ(transVerts, stage_2_dz));
+    const stage3Stl = ClientEngine.createBinarySTL(translateVerticesZ(transVerts, stage_3_dz));
 
-    const proxBlob = new Blob([proxStl], { type: 'model/stl' });
-    const transBlob = new Blob([transStl], { type: 'model/stl' });
-    const distBlob = new Blob([distStl], { type: 'model/stl' });
-
-    const proxUrl = URL.createObjectURL(proxBlob);
-    const transUrl = URL.createObjectURL(transBlob);
-    const distUrl = URL.createObjectURL(distBlob);
+    const proxUrl = URL.createObjectURL(new Blob([proxStl], { type: 'model/stl' }));
+    const transUrl = URL.createObjectURL(new Blob([transStl], { type: 'model/stl' }));
+    const distUrl = URL.createObjectURL(new Blob([distStl], { type: 'model/stl' }));
+    const stage1Url = URL.createObjectURL(new Blob([stage1Stl], { type: 'model/stl' }));
+    const stage2Url = URL.createObjectURL(new Blob([stage2Stl], { type: 'model/stl' }));
+    const stage3Url = URL.createObjectURL(new Blob([stage3Stl], { type: 'model/stl' }));
 
     const zipData = ClientEngine.createZipArchive([
       { name: prox_filename, data: proxStl },
-      { name: trans_filename, data: transStl },
+      { name: stage1_filename, data: stage1Stl },
+      { name: stage2_filename, data: stage2Stl },
+      { name: stage3_filename, data: stage3Stl },
       { name: dist_filename, data: distStl }
     ]);
     const zipBlob = new Blob([zipData], { type: 'application/zip' });
@@ -768,6 +802,25 @@
       zip_archive: {
         filename: zip_filename,
         download_url: zipUrl
+      },
+      transport_stages: {
+        gap_mm: Math.round(gap_mm * 10000) / 10000,
+        docking_gap_mm: Math.round(dockingGap * 10000) / 10000,
+        dz: {
+          stage_1: Math.round(stage_1_dz * 10000) / 10000,
+          stage_2: Math.round(stage_2_dz * 10000) / 10000,
+          stage_3: Math.round(stage_3_dz * 10000) / 10000
+        },
+        filenames: {
+          stage_1: stage1_filename,
+          stage_2: stage2_filename,
+          stage_3: stage3_filename
+        },
+        download_urls: {
+          stage_1: stage1Url,
+          stage_2: stage2Url,
+          stage_3: stage3Url
+        }
       }
     };
   };
