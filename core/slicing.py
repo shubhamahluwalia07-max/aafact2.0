@@ -6,86 +6,151 @@ import os
 import zipfile
 import numpy as np
 import trimesh
-import manifold3d as m3d
+import manifold3d  # noqa: F401 - required backend engine for trimesh.boolean(..., engine="manifold")
 
 
-def slice_halfspace_trimesh(mesh: trimesh.Trimesh, z_cut: float, keep_direction: str = 'above') -> trimesh.Trimesh:
+def prepare_input_mesh(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     """
-    Slices mesh at Z = z_cut using trimesh.intersections.slice_mesh_plane(cap=True).
-    keep_direction: 'above' (keep Z >= z_cut) or 'below' (keep Z <= z_cut).
+    Cleans, deduplicates, and orients the input aligned mesh prior to boolean slicing.
+    Never calls deprecated remove_duplicate_faces().
     """
-    normal = [0.0, 0.0, 1.0] if keep_direction == 'above' else [0.0, 0.0, -1.0]
-    origin = [0.0, 0.0, float(z_cut)]
+    cleaned = mesh.copy()
+    cleaned.merge_vertices()
+    cleaned.update_faces(cleaned.nondegenerate_faces())
+    cleaned.update_faces(cleaned.unique_faces())
+    cleaned.remove_unreferenced_vertices()
+    trimesh.repair.fix_winding(cleaned)
+    trimesh.repair.fix_inversion(cleaned)
+
+    if not cleaned.is_watertight:
+        trimesh.repair.fill_holes(cleaned)
+        trimesh.repair.fix_normals(cleaned)
+
+    return cleaned
+
+
+def _slice_halfspace_fallback(
+    mesh: trimesh.Trimesh,
+    plane_normal: list[float],
+    plane_origin: list[float],
+) -> trimesh.Trimesh | None:
+    """
+    Safe planar slice fallback using trimesh.intersections.slice_mesh_plane(cap=True)
+    with explicit cap winding verification and re-welding.
+    """
+    sliced = trimesh.intersections.slice_mesh_plane(
+        mesh,
+        plane_normal=plane_normal,
+        plane_origin=plane_origin,
+        cap=True,
+    )
+    if not isinstance(sliced, trimesh.Trimesh) or len(sliced.faces) == 0:
+        return None
+
+    sliced.merge_vertices()
+    sliced.update_faces(sliced.nondegenerate_faces())
+    sliced.update_faces(sliced.unique_faces())
+    trimesh.repair.fix_winding(sliced)
+    trimesh.repair.fix_inversion(sliced)
+
+    # In slice_mesh_plane, plane_normal points into the kept half-space,
+    # so the outward normal of the newly created cut cap is -plane_normal.
+    outward_normal = -np.asarray(plane_normal, dtype=float)
+    norm_len = float(np.linalg.norm(outward_normal))
+    if norm_len > 0.0:
+        outward_normal /= norm_len
+        origin_arr = np.asarray(plane_origin, dtype=float)
+        vert_dists = np.abs((sliced.vertices - origin_arr) @ outward_normal)
+        cap_mask = np.all(vert_dists[sliced.faces] < 1e-4, axis=1)
+        if np.any(cap_mask):
+            dots = sliced.face_normals[cap_mask] @ outward_normal
+            inverted_cap_indices = np.flatnonzero(cap_mask)[dots < 0.0]
+            if len(inverted_cap_indices) > 0:
+                faces = sliced.faces.copy()
+                faces[inverted_cap_indices] = faces[inverted_cap_indices][:, ::-1]
+                sliced = trimesh.Trimesh(vertices=sliced.vertices, faces=faces, process=False)
+                sliced.merge_vertices()
+                sliced.remove_unreferenced_vertices()
+                trimesh.repair.fix_winding(sliced)
+                trimesh.repair.fix_inversion(sliced)
+
+    return sliced
+
+
+def slice_interval_manifold(
+    mesh: trimesh.Trimesh,
+    z_min_cut: float,
+    z_max_cut: float,
+    cut_bottom: bool = True,
+    cut_top: bool = True,
+) -> trimesh.Trimesh:
+    """
+    Extracts a watertight segment spanning [z_min_cut, z_max_cut] using exact
+    Manifold3D boolean intersection against a watertight bounding slab box, with
+    planar capping fallback if the input mesh is non-manifold.
+    """
+    if z_max_cut <= z_min_cut:
+        raise ValueError(f"Invalid Z slice interval: [{z_min_cut}, {z_max_cut}]")
+
+    bounds = mesh.bounds
+    span = bounds[1] - bounds[0]
+    xy_margin = max(float(np.max(span[:2])), 100.0)
+    x_size = float(span[0]) + 2.0 * xy_margin
+    y_size = float(span[1]) + 2.0 * xy_margin
+    z_size = float(z_max_cut - z_min_cut)
+
+    center = np.array(
+        [
+            0.5 * (float(bounds[0][0]) + float(bounds[1][0])),
+            0.5 * (float(bounds[0][1]) + float(bounds[1][1])),
+            0.5 * (float(z_min_cut) + float(z_max_cut)),
+        ],
+        dtype=float,
+    )
+    slab_box = trimesh.creation.box(extents=[x_size, y_size, z_size])
+    slab_box.apply_translation(center)
+
     try:
-        sliced = trimesh.intersections.slice_mesh_plane(mesh, plane_normal=normal, plane_origin=origin, cap=True)
-        if isinstance(sliced, trimesh.Trimesh) and len(sliced.faces) > 0:
-            return sliced
-    except Exception as e:
-        print(f"[Trimesh Slice Warning] slice_mesh_plane failed: {e}")
-    return None
-
-
-def slice_halfspace_manifold3d(mesh: trimesh.Trimesh, z_cut: float, keep_direction: str = 'above') -> trimesh.Trimesh:
-    """
-    Fallback watertight planar slice using manifold3d.
-    keep_direction: 'above' (keep Z >= z_cut) or 'below' (keep Z <= z_cut).
-    """
-    try:
-        m_in = m3d.Mesh(
-            vert_properties=mesh.vertices.astype(np.float32),
-            tri_verts=mesh.faces.astype(np.uint32)
+        segment = trimesh.boolean.intersection(
+            [mesh, slab_box],
+            engine="manifold",
+            check_volume=False,
         )
-        man = m3d.Manifold(m_in)
-        if keep_direction == 'above':
-            # keep Z >= z_cut <=> dot([0,0,-1], p) <= -z_cut
-            trimmed = man.trim_by_plane((0.0, 0.0, -1.0), -float(z_cut))
-        else:
-            # keep Z <= z_cut <=> dot([0,0,1], p) <= z_cut
-            trimmed = man.trim_by_plane((0.0, 0.0, 1.0), float(z_cut))
-        
-        m_out = trimmed.to_mesh()
-        if len(m_out.tri_verts) > 0:
-            tri_mesh = trimesh.Trimesh(
-                vertices=np.asarray(m_out.vert_properties)[:, :3],
-                faces=np.asarray(m_out.tri_verts),
-                process=True
-            )
-            return tri_mesh
+        if isinstance(segment, trimesh.Trimesh) and len(segment.faces) > 0 and segment.is_watertight:
+            return segment
     except Exception as e:
-        print(f"[Manifold3D Slice Warning] trim_by_plane failed: {e}")
-    return None
+        print(f"[Manifold3D Boolean Warning] intersection failed, using planar fallback: {e}")
+
+    # Safe fallback for non-manifold input meshes
+    seg = mesh.copy()
+    if cut_top:
+        sliced = _slice_halfspace_fallback(
+            seg,
+            plane_normal=[0.0, 0.0, -1.0],
+            plane_origin=[0.0, 0.0, float(z_max_cut)],
+        )
+        if sliced is not None:
+            seg = sliced
+    if cut_bottom:
+        sliced = _slice_halfspace_fallback(
+            seg,
+            plane_normal=[0.0, 0.0, 1.0],
+            plane_origin=[0.0, 0.0, float(z_min_cut)],
+        )
+        if sliced is not None:
+            seg = sliced
+
+    return seg
 
 
-def slice_halfspace_robust(mesh: trimesh.Trimesh, z_cut: float, keep_direction: str = 'above') -> trimesh.Trimesh:
+def finalize_segment_mesh(seg: trimesh.Trimesh) -> trimesh.Trimesh:
     """
-    Executes watertight planar slice with trimesh and manifold3d fallback.
+    Runs post-cut vertex welding, orphan vertex removal, and outward normal repair.
     """
-    res = slice_halfspace_trimesh(mesh, z_cut, keep_direction)
-    if res is not None and res.is_watertight and len(res.faces) > 0:
-        return res
-    
-    # Fallback to manifold3d
-    m_res = slice_halfspace_manifold3d(mesh, z_cut, keep_direction)
-    if m_res is not None and len(m_res.faces) > 0:
-        return m_res
-        
-    # If manifold3d failed but trimesh had faces
-    if res is not None and len(res.faces) > 0:
-        return res
-        
-    return mesh.copy()
-
-
-def slice_slab_robust(mesh: trimesh.Trimesh, z_top: float, z_bottom: float) -> trimesh.Trimesh:
-    """
-    Extracts slab between Z = z_top and Z = z_bottom (where z_top > z_bottom).
-    Keeps z_bottom <= Z <= z_top.
-    """
-    # 1. Keep Z <= z_top
-    top_sliced = slice_halfspace_robust(mesh, z_top, keep_direction='below')
-    # 2. Keep Z >= z_bottom
-    slab = slice_halfspace_robust(top_sliced, z_bottom, keep_direction='above')
-    return slab
+    seg.merge_vertices()
+    seg.remove_unreferenced_vertices()
+    trimesh.repair.fix_normals(seg)
+    return seg
 
 
 def compute_segment_metrics(mesh: trimesh.Trimesh, ttl_mm: float) -> dict:
@@ -107,13 +172,12 @@ def compute_segment_metrics(mesh: trimesh.Trimesh, ttl_mm: float) -> dict:
     z_min = float(np.min(mesh.vertices[:, 2]))
     length_mm = max(0.0, z_max - z_min)
     length_pct = (length_mm / ttl_mm) * 100.0 if ttl_mm > 0 else 0.0
-    
+
     vol = 0.0
     try:
         if mesh.is_watertight:
             vol = float(mesh.volume / 1000.0)
         else:
-            # Approximate volume
             vol = float(abs(mesh.convex_hull.volume) / 1000.0) * 0.65
     except Exception:
         vol = 0.0
@@ -141,11 +205,11 @@ def execute_corticotomy_slicing(
 ) -> dict:
     """
     Module 2 Corticotomy & Defect Slicing Engine.
-    
+
     Coordinates:
     - Proximal Tibial Plateau: Z = 0.0 mm (0% TTL)
     - Distal Joint Line: Z = -TTL mm (100% TTL)
-    
+
     Dynamic Plane Ordering Logic:
     - If Corticotomy < Defect Start:
       * Proximal: 0% to Corticotomy
@@ -157,7 +221,7 @@ def execute_corticotomy_slicing(
       * Void (Defect - Deleted): Defect Start to Defect End
       * Transport: Defect End to Corticotomy
       * Distal: Corticotomy to 100%
-    
+
     Exports:
     - proximal_[filename].stl
     - transport_[filename].stl
@@ -165,11 +229,12 @@ def execute_corticotomy_slicing(
     - ZIP archive containing all 3 segments
     """
     os.makedirs(output_dir, exist_ok=True)
-    
-    # Load aligned mesh
+
+    # Load and pre-clean aligned mesh
     # CRITICAL: Rely on trimesh.load(..., force='mesh', process=True) and NEVER call remove_duplicate_faces()
-    mesh = trimesh.load(aligned_stl_path, force='mesh', process=True)
-    
+    raw_mesh = trimesh.load(aligned_stl_path, force='mesh', process=True)
+    mesh = prepare_input_mesh(raw_mesh)
+
     # Base filename cleanup
     raw_name = os.path.basename(aligned_stl_path)
     clean_base = raw_name
@@ -181,16 +246,15 @@ def execute_corticotomy_slicing(
     # Distance from proximal joint line d = (pct / 100) * TTL
     # Z coordinate = -d
     defect_end_pct = defect_start_pct + defect_length_pct
-    
+
     # Boundary checks and sanitization
     defect_start_pct = max(1.0, min(95.0, float(defect_start_pct)))
     defect_end_pct = max(defect_start_pct + 1.0, min(99.0, float(defect_end_pct)))
     defect_length_pct = defect_end_pct - defect_start_pct
     corticotomy_pct = max(1.0, min(99.0, float(corticotomy_pct)))
-    
+
     # Disallow corticotomy inside defect zone
     if defect_start_pct <= corticotomy_pct <= defect_end_pct:
-        # Move corticotomy slightly outside to avoid degenerate slice
         if corticotomy_pct - defect_start_pct < defect_end_pct - corticotomy_pct:
             corticotomy_pct = max(1.0, defect_start_pct - 5.0)
         else:
@@ -198,48 +262,68 @@ def execute_corticotomy_slicing(
 
     # Physical Z coordinates (all <= 0.0)
     z_defect_start = - (defect_start_pct / 100.0) * ttl_mm
-    z_defect_end   = - (defect_end_pct / 100.0) * ttl_mm
-    z_corticotomy  = - (corticotomy_pct / 100.0) * ttl_mm
+    z_defect_end = - (defect_end_pct / 100.0) * ttl_mm
+    z_corticotomy = - (corticotomy_pct / 100.0) * ttl_mm
 
     # Kerf offset
     half_kerf = max(0.0, float(saw_kerf_mm)) / 2.0
 
-    ordering_mode = ""
-    proximal_mesh = None
-    transport_mesh = None
-    distal_mesh = None
+    z_mesh_min = float(mesh.bounds[0][2])
+    z_mesh_max = float(mesh.bounds[1][2])
+    z_pad = max(10.0, 0.05 * float(ttl_mm))
 
     if corticotomy_pct < defect_start_pct:
         # Proximal Corticotomy configuration
         ordering_mode = "Proximal Corticotomy (Corticotomy < Defect Start)"
-        # 1. Proximal segment: from 0.0 down to z_corticotomy (+ half_kerf)
-        proximal_mesh = slice_halfspace_robust(mesh, z_corticotomy + half_kerf, keep_direction='above')
-        
-        # 2. Transport segment: from z_corticotomy (- half_kerf) down to z_defect_start (+ half_kerf)
-        z_trans_top = z_corticotomy - half_kerf
-        z_trans_bot = z_defect_start + half_kerf
-        transport_mesh = slice_slab_robust(mesh, z_trans_top, z_trans_bot)
-        
-        # 3. Defect zone: from z_defect_start down to z_defect_end (Void - deleted)
-        
-        # 4. Distal segment: from z_defect_end (- half_kerf) down to -TTL
-        distal_mesh = slice_halfspace_robust(mesh, z_defect_end - half_kerf, keep_direction='below')
-
+        proximal_mesh = slice_interval_manifold(
+            mesh,
+            z_min_cut=z_corticotomy + half_kerf,
+            z_max_cut=z_mesh_max + z_pad,
+            cut_bottom=True,
+            cut_top=False,
+        )
+        transport_mesh = slice_interval_manifold(
+            mesh,
+            z_min_cut=z_defect_start + half_kerf,
+            z_max_cut=z_corticotomy - half_kerf,
+            cut_bottom=True,
+            cut_top=True,
+        )
+        distal_mesh = slice_interval_manifold(
+            mesh,
+            z_min_cut=z_mesh_min - z_pad,
+            z_max_cut=z_defect_end - half_kerf,
+            cut_bottom=False,
+            cut_top=True,
+        )
     else:
         # Distal Corticotomy configuration
         ordering_mode = "Distal Corticotomy (Corticotomy > Defect End)"
-        # 1. Proximal segment: from 0.0 down to z_defect_start (+ half_kerf)
-        proximal_mesh = slice_halfspace_robust(mesh, z_defect_start + half_kerf, keep_direction='above')
-        
-        # 2. Defect zone: from z_defect_start down to z_defect_end (Void - deleted)
-        
-        # 3. Transport segment: from z_defect_end (- half_kerf) down to z_corticotomy (+ half_kerf)
-        z_trans_top = z_defect_end - half_kerf
-        z_trans_bot = z_corticotomy + half_kerf
-        transport_mesh = slice_slab_robust(mesh, z_trans_top, z_trans_bot)
-        
-        # 4. Distal segment: from z_corticotomy (- half_kerf) down to -TTL
-        distal_mesh = slice_halfspace_robust(mesh, z_corticotomy - half_kerf, keep_direction='below')
+        proximal_mesh = slice_interval_manifold(
+            mesh,
+            z_min_cut=z_defect_start + half_kerf,
+            z_max_cut=z_mesh_max + z_pad,
+            cut_bottom=True,
+            cut_top=False,
+        )
+        transport_mesh = slice_interval_manifold(
+            mesh,
+            z_min_cut=z_corticotomy + half_kerf,
+            z_max_cut=z_defect_end - half_kerf,
+            cut_bottom=True,
+            cut_top=True,
+        )
+        distal_mesh = slice_interval_manifold(
+            mesh,
+            z_min_cut=z_mesh_min - z_pad,
+            z_max_cut=z_corticotomy - half_kerf,
+            cut_bottom=False,
+            cut_top=True,
+        )
+
+    proximal_mesh = finalize_segment_mesh(proximal_mesh)
+    transport_mesh = finalize_segment_mesh(transport_mesh)
+    distal_mesh = finalize_segment_mesh(distal_mesh)
 
     # Target filenames as required
     prox_filename = f"proximal_{clean_base}"

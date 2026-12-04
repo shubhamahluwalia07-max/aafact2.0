@@ -3,4 +3,5 @@ numpy
 scipy
 trimesh
 manifold3d
+shapely
 gunicorn>=21.2.0
