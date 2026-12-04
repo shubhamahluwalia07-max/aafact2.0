@@ -623,7 +623,11 @@
     corticotomy_pct,
     saw_kerf_mm,
     base_filename,
-    docking_gap_mm = 5.0
+    clearance_value = 0.5,
+    clearance_unit = 'pct',
+    patient_name = 'Patient',
+    laterality = 'Right',
+    anatomy = 'Tibia'
   ) {
     ttl_mm = Number(ttl_mm) || 375.0;
     defect_start_pct = Math.max(1.0, Math.min(95.0, Number(defect_start_pct)));
@@ -687,20 +691,18 @@
       Math.max(0, wholeMetrics.volume_cm3 - (proxMetrics.volume_cm3 + transMetrics.volume_cm3 + distMetrics.volume_cm3)) * 100
     ) / 100;
 
-    let clean_base = base_filename || "bone.stl";
-    if (clean_base.startsWith("aligned_")) {
-      clean_base = clean_base.substring(8);
-    }
-    const stem = clean_base.replace(/\.[^/.]+$/, "");
-    const prox_filename = `proximal_${clean_base}`;
-    const trans_filename = `transport_${clean_base}`;
-    const dist_filename = `distal_${clean_base}`;
-    const stage1_filename = `transport_stage1_0pct_${clean_base}`;
-    const stage2_filename = `transport_stage2_50pct_${clean_base}`;
-    const stage3_filename = `transport_stage3_docking_${clean_base}`;
-    const zip_filename = `cut_segments_${stem}.zip`;
+    const sanitize = (v, fb) => (String(v || '').trim().replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '')) || fb;
+    const safePatient = sanitize(patient_name, 'Patient');
+    const safeLat = sanitize(laterality, 'Right');
+    const safeAnat = sanitize(anatomy, 'Tibia');
 
-    const dockingGap = Math.max(0.0, Number(docking_gap_mm ?? 5.0));
+    const meta = `${safePatient}_${safeLat}_${safeAnat}_TTL${ttl_mm.toFixed(1)}mm_Def${defect_start_pct.toFixed(1)}-${defect_end_pct.toFixed(1)}pct_Cort${corticotomy_pct.toFixed(1)}pct`;
+
+    const prox_filename = `Proximal_${meta}.stl`;
+    const dist_filename = `Distal_${meta}.stl`;
+
+    const clearanceVal = Math.max(0.0, Number(clearance_value ?? 0.5));
+    const unit = (String(clearance_unit || 'pct').toLowerCase() === 'mm') ? 'mm' : 'pct';
     let gap_mm = 0.0;
     let sign = 1.0;
     if (proxMetrics.z_min >= transMetrics.z_max) {
@@ -711,9 +713,12 @@
       sign = -1.0;
     }
     gap_mm = Math.max(0.0, gap_mm);
-    const stage_1_dz = 0.0;
-    const stage_2_dz = sign * (0.5 * gap_mm);
-    const stage_3_dz = sign * Math.max(0.0, gap_mm - dockingGap);
+    const clearance_mm = (unit === 'pct') ? (clearanceVal / 100.0) * gap_mm : clearanceVal;
+
+    const dz_1 = 0.0;
+    const dz_2 = sign * (0.50 * gap_mm);
+    const dz_3 = sign * Math.max(0.0, gap_mm - clearance_mm);
+    const phase3_pct = gap_mm > 0 ? (Math.abs(dz_3) / gap_mm) * 100.0 : 0.0;
 
     function translateVerticesZ(srcVerts, dz) {
       if (!dz) return srcVerts;
@@ -727,28 +732,37 @@
     }
 
     const proxStl = ClientEngine.createBinarySTL(proxVerts);
-    const transStl = ClientEngine.createBinarySTL(transVerts);
     const distStl = ClientEngine.createBinarySTL(distVerts);
-    const stage1Stl = ClientEngine.createBinarySTL(translateVerticesZ(transVerts, stage_1_dz));
-    const stage2Stl = ClientEngine.createBinarySTL(translateVerticesZ(transVerts, stage_2_dz));
-    const stage3Stl = ClientEngine.createBinarySTL(translateVerticesZ(transVerts, stage_3_dz));
-
     const proxUrl = URL.createObjectURL(new Blob([proxStl], { type: 'model/stl' }));
-    const transUrl = URL.createObjectURL(new Blob([transStl], { type: 'model/stl' }));
     const distUrl = URL.createObjectURL(new Blob([distStl], { type: 'model/stl' }));
-    const stage1Url = URL.createObjectURL(new Blob([stage1Stl], { type: 'model/stl' }));
-    const stage2Url = URL.createObjectURL(new Blob([stage2Stl], { type: 'model/stl' }));
-    const stage3Url = URL.createObjectURL(new Blob([stage3Stl], { type: 'model/stl' }));
 
-    const zipData = ClientEngine.createZipArchive([
-      { name: prox_filename, data: proxStl },
-      { name: stage1_filename, data: stage1Stl },
-      { name: stage2_filename, data: stage2Stl },
-      { name: stage3_filename, data: stage3Stl },
-      { name: dist_filename, data: distStl }
-    ]);
-    const zipBlob = new Blob([zipData], { type: 'application/zip' });
-    const zipUrl = URL.createObjectURL(zipBlob);
+    const phaseSpecs = [
+      { key: 'phase_1', label: 'Phase 1 (0%)', pct: 0.0, dz: dz_1, stlFn: `Transport_${meta}_Phase1_0pct_0.0mm.stl`, zipFn: `${meta}_Phase1_0pct_0.0mm.zip` },
+      { key: 'phase_2', label: 'Phase 2 (50%)', pct: 50.0, dz: dz_2, stlFn: `Transport_${meta}_Phase2_50pct_${Math.abs(dz_2).toFixed(1)}mm.stl`, zipFn: `${meta}_Phase2_50pct_${Math.abs(dz_2).toFixed(1)}mm.zip` },
+      { key: 'phase_3', label: `Phase 3 (${phase3_pct.toFixed(1)}%)`, pct: Math.round(phase3_pct * 100) / 100, dz: dz_3, stlFn: `Transport_${meta}_Phase3_${phase3_pct.toFixed(1)}pct_${Math.abs(dz_3).toFixed(1)}mm.stl`, zipFn: `${meta}_Phase3_${phase3_pct.toFixed(1)}pct_${Math.abs(dz_3).toFixed(1)}mm.zip` }
+    ];
+
+    const phasesOut = {};
+    for (const sp of phaseSpecs) {
+      const stlBytes = ClientEngine.createBinarySTL(translateVerticesZ(transVerts, sp.dz));
+      const stlUrl = URL.createObjectURL(new Blob([stlBytes], { type: 'model/stl' }));
+      const zipBytes = ClientEngine.createZipArchive([
+        { name: prox_filename, data: proxStl },
+        { name: sp.stlFn, data: stlBytes },
+        { name: dist_filename, data: distStl }
+      ]);
+      const zipUrl = URL.createObjectURL(new Blob([zipBytes], { type: 'application/zip' }));
+      phasesOut[sp.key] = {
+        label: sp.label,
+        pct: sp.pct,
+        dz_mm: Math.round(sp.dz * 10000) / 10000,
+        abs_dz_mm: Math.round(Math.abs(sp.dz) * 10000) / 10000,
+        stl_filename: sp.stlFn,
+        download_url: stlUrl,
+        zip_filename: sp.zipFn,
+        zip_download_url: zipUrl
+      };
+    }
 
     return {
       status: 'success',
@@ -784,8 +798,8 @@
           metrics: proxMetrics
         },
         transport: {
-          filename: trans_filename,
-          download_url: transUrl,
+          filename: phasesOut.phase_1.stl_filename,
+          download_url: phasesOut.phase_1.download_url,
           metrics: transMetrics
         },
         distal: {
@@ -799,28 +813,14 @@
         transport: transGeo,
         distal: distGeo
       },
-      zip_archive: {
-        filename: zip_filename,
-        download_url: zipUrl
-      },
-      transport_stages: {
+      transport_phases: {
+        meta,
         gap_mm: Math.round(gap_mm * 10000) / 10000,
-        docking_gap_mm: Math.round(dockingGap * 10000) / 10000,
-        dz: {
-          stage_1: Math.round(stage_1_dz * 10000) / 10000,
-          stage_2: Math.round(stage_2_dz * 10000) / 10000,
-          stage_3: Math.round(stage_3_dz * 10000) / 10000
-        },
-        filenames: {
-          stage_1: stage1_filename,
-          stage_2: stage2_filename,
-          stage_3: stage3_filename
-        },
-        download_urls: {
-          stage_1: stage1Url,
-          stage_2: stage2Url,
-          stage_3: stage3Url
-        }
+        clearance_value: Math.round(clearanceVal * 10000) / 10000,
+        clearance_unit: unit,
+        clearance_mm: Math.round(clearance_mm * 10000) / 10000,
+        phase3_pct: Math.round(phase3_pct * 100) / 100,
+        phases: phasesOut
       }
     };
   };

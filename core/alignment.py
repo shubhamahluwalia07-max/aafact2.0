@@ -3,9 +3,15 @@ AAFACT 2.0 - Bone Alignment & Coordinate Normalization Engine
 Module 1: Anatomical Alignment and Tibial Plateau Z-Origin Registration.
 """
 import os
+import re
 import subprocess
 import numpy as np
 import trimesh
+
+
+def _sanitize_token(value: str, fallback: str) -> str:
+    cleaned = re.sub(r'[^A-Za-z0-9]+', '_', (value or '').strip()).strip('_')
+    return cleaned or fallback
 
 def find_aafact_executable(workspace_dir: str = None) -> str:
     """
@@ -206,8 +212,6 @@ def process_bone_alignment(
     """
     os.makedirs(output_dir, exist_ok=True)
     orig_basename = os.path.basename(input_filepath)
-    aligned_filename = f"aligned_{orig_basename}"
-    aligned_filepath = os.path.join(output_dir, aligned_filename)
 
     # Critical rule: trimesh.load with force='mesh', process=True, NO remove_duplicate_faces()
     mesh = trimesh.load(input_filepath, force='mesh', process=True)
@@ -233,6 +237,12 @@ def process_bone_alignment(
 
     # Post-Alignment Coordinate Normalization: Z = 0 at proximal tibial plateau
     norm_mesh, ttl_mm, meta = normalize_tibial_plateau_z_origin(mesh)
+
+    safe_patient = _sanitize_token(patient_name, "Patient")
+    safe_lat = _sanitize_token(laterality, "Right")
+    safe_anat = _sanitize_token(anatomy, "Tibia")
+    aligned_filename = f"Aligned_{safe_patient}_{safe_lat}_{safe_anat}_TTL{ttl_mm:.1f}mm.stl"
+    aligned_filepath = os.path.join(output_dir, aligned_filename)
 
     # Export STL
     norm_mesh.export(aligned_filepath)

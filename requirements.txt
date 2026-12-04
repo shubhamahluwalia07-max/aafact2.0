@@ -4,4 +4,5 @@ scipy
 trimesh
 manifold3d
 shapely
+networkx
 gunicorn>=21.2.0

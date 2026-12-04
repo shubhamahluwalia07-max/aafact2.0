@@ -1,69 +1,166 @@
+import io
+import os
+import tempfile
+import zipfile
+import numpy as np
+import trimesh
 import app
+
+
+def _build_temp_tibia_stl(filepath: str, length_mm: float = 375.0) -> None:
+    """Builds a temporary watertight tapered tibia mesh for test verification only."""
+    n_slices = 48
+    n_pts = 32
+    theta = np.linspace(0, 2 * np.pi, n_pts, endpoint=False)
+    z_vals = np.linspace(0, -length_mm, n_slices)
+    verts = []
+    for z in z_vals:
+        t = -z / length_mm
+        if t < 0.2:
+            rx = 30.0 - 14.0 * (t / 0.2)
+            ry = 22.0 - 8.0 * (t / 0.2)
+        elif t > 0.85:
+            dt = (t - 0.85) / 0.15
+            rx = 16.0 + 6.0 * dt
+            ry = 14.0 + 4.0 * dt
+        else:
+            rx, ry = 16.0, 14.0
+        verts.append(np.column_stack([rx * np.cos(theta), ry * np.sin(theta), np.full(n_pts, z)]))
+    all_verts = np.vstack(verts)
+
+    faces = []
+    for s in range(n_slices - 1):
+        for p in range(n_pts):
+            pn = (p + 1) % n_pts
+            i0, i1 = s * n_pts + p, s * n_pts + pn
+            i2, i3 = (s + 1) * n_pts + pn, (s + 1) * n_pts + p
+            faces.append([i0, i1, i2])
+            faces.append([i0, i2, i3])
+
+    top_c = len(all_verts)
+    all_verts = np.vstack([all_verts, np.mean(all_verts[:n_pts], axis=0)])
+    for p in range(n_pts):
+        faces.append([top_c, p, (p + 1) % n_pts])
+
+    bot_s = (n_slices - 1) * n_pts
+    bot_c = len(all_verts)
+    all_verts = np.vstack([all_verts, np.mean(all_verts[bot_s:bot_s + n_pts], axis=0)])
+    for p in range(n_pts):
+        faces.append([bot_c, bot_s + (p + 1) % n_pts, bot_s + p])
+
+    mesh = trimesh.Trimesh(vertices=all_verts, faces=faces, process=True)
+    mesh.fix_normals()
+    mesh.export(filepath)
+
 
 def test_full_workflow():
     client = app.app.test_client()
 
-    print("[1] Loading sample Ashok_Right_Tibia.stl...")
-    r1 = client.post('/api/samples/load', json={'filename': 'Ashok_Right_Tibia.stl'})
-    assert r1.status_code == 200, f"Load failed: {r1.data}"
-    j1 = r1.json
-    print(f"    Success: patient={j1['patient_name']}, laterality={j1['laterality']}, anatomy={j1['anatomy']}")
+    # Verify sample endpoints are removed
+    assert client.get('/api/samples').status_code == 404
+    assert client.post('/api/samples/load', json={'filename': 'test.stl'}).status_code == 404
 
-    print("[2] Aligning bone & normalizing Tibial Plateau Z-origin...")
-    r2 = client.post('/api/align', json={
-        'filename': 'Ashok_Right_Tibia.stl',
-        'patient_name': j1['patient_name'],
-        'laterality': j1['laterality'],
-        'anatomy': j1['anatomy']
-    })
-    assert r2.status_code == 200, f"Align failed: {r2.data}"
-    j2 = r2.json['data']
-    print(f"    Success: TTL={j2['ttl_mm']}mm, Plateau Z={j2['proximal_z_origin']}mm, Distal Z={j2['distal_z_end']}mm")
-    assert j2['proximal_z_origin'] == 0.0, "Proximal Plateau must be at Z = 0.0 mm"
-    assert j2['distal_z_end'] == -j2['ttl_mm'], "Distal joint must be at Z = -TTL mm"
+    # Verify root HTML starts empty without sample cases or transport HUD slider
+    r_home = client.get('/')
+    assert r_home.status_code == 200
+    html = r_home.get_data(as_text=True)
+    assert 'Bone Transport Simulation' not in html
+    assert 'Quick Load Clinical Test Cases' not in html
+    assert 'Ashok' not in html and 'Balvir' not in html
 
-    print("[3] Testing Corticotomy Preset A (25% defect at 20-45%, corticotomy at 75%)...")
-    r3 = client.post('/api/slice', json={
-        'aligned_filename': j2['aligned_filename'],
-        'ttl_mm': j2['ttl_mm'],
-        'defect_start_pct': 20.0,
-        'defect_length_pct': 25.0,
-        'corticotomy_pct': 75.0,
-        'saw_kerf_mm': 0.5
-    })
-    assert r3.status_code == 200, f"Slice failed: {r3.data}"
-    j3 = r3.json['data']
-    print(f"    Ordering: {j3['ordering_mode']}")
-    for k in ['proximal', 'transport', 'distal']:
-        m = j3['segments'][k]['metrics']
-        print(f"    Segment '{k}': {m['length_mm']} mm ({m['length_pct']}% TTL), watertight={m['is_watertight']}, vol={m['volume_cm3']} cm3")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        stl_path = os.path.join(tmpdir, 'Case01_Right_Tibia.stl')
+        _build_temp_tibia_stl(stl_path, length_mm=375.0)
 
-    print("[4] Testing Corticotomy Preset B (Mid-shaft 20% defect at 40-60%, corticotomy at 20%)...")
-    r4 = client.post('/api/slice', json={
-        'aligned_filename': j2['aligned_filename'],
-        'ttl_mm': j2['ttl_mm'],
-        'defect_start_pct': 40.0,
-        'defect_length_pct': 20.0,
-        'corticotomy_pct': 20.0,
-        'saw_kerf_mm': 0.0
-    })
-    assert r4.status_code == 200, f"Slice B failed: {r4.data}"
-    j4 = r4.json['data']
-    print(f"    Ordering: {j4['ordering_mode']}")
-    for k in ['proximal', 'transport', 'distal']:
-        m = j4['segments'][k]['metrics']
-        print(f"    Segment '{k}': {m['length_mm']} mm ({m['length_pct']}% TTL), watertight={m['is_watertight']}, vol={m['volume_cm3']} cm3")
+        with open(stl_path, 'rb') as fh:
+            r1 = client.post(
+                '/api/upload',
+                data={'file': (fh, 'Case01_Right_Tibia.stl')},
+                content_type='multipart/form-data',
+            )
+        assert r1.status_code == 200, f"Upload failed: {r1.data}"
+        uploaded = r1.json['uploaded'][0]
 
-    print("[5] Testing STL file downloads...")
-    r5 = client.get('/api/download/aligned/' + j2['aligned_filename'])
-    assert r5.status_code == 200 and len(r5.data) > 0, "Aligned download failed"
-    print(f"    Aligned STL download OK ({len(r5.data)} bytes)")
+        r2 = client.post('/api/align', json={
+            'filename': uploaded['filename'],
+            'patient_name': uploaded['patient_name'],
+            'laterality': uploaded['laterality'],
+            'anatomy': uploaded['anatomy'],
+        })
+        assert r2.status_code == 200, f"Align failed: {r2.data}"
+        j2 = r2.json['data']
+        expected_aligned_name = f"Aligned_Case01_Right_Tibia_TTL{j2['ttl_mm']:.1f}mm.stl"
+        assert j2['aligned_filename'] == expected_aligned_name, j2['aligned_filename']
+        assert j2['proximal_z_origin'] == 0.0
 
-    r6 = client.get(j3['zip_archive']['download_url'])
-    assert r6.status_code == 200 and len(r6.data) > 0, "ZIP download failed"
-    print(f"    ZIP archive download OK ({len(r6.data)} bytes)")
+        # Test default 0.5% clearance (99.5% transport)
+        r3 = client.post('/api/slice', json={
+            'aligned_filename': j2['aligned_filename'],
+            'ttl_mm': j2['ttl_mm'],
+            'defect_start_pct': 20.0,
+            'defect_length_pct': 25.0,
+            'corticotomy_pct': 75.0,
+            'saw_kerf_mm': 0.5,
+            'clearance_value': 0.5,
+            'clearance_unit': 'pct',
+            'patient_name': uploaded['patient_name'],
+            'laterality': uploaded['laterality'],
+            'anatomy': uploaded['anatomy'],
+        })
+        assert r3.status_code == 200, f"Slice failed: {r3.data}"
+        j3 = r3.json['data']
+        tp = j3['transport_phases']
+        meta = tp['meta']
+        gap_mm = tp['gap_mm']
+        assert abs(tp['phase3_pct'] - 99.5) < 0.05, tp['phase3_pct']
 
-    print("\n[ALL TESTS PASSED SUCCESSFULLY!]")
+        prox_fn = f"Proximal_{meta}.stl"
+        dist_fn = f"Distal_{meta}.stl"
+        prox_m = trimesh.load(os.path.join(app.CUT_DIR, prox_fn), force='mesh', process=True)
+
+        for pkey, expected_dist in [
+            ('phase_1', gap_mm),
+            ('phase_2', 0.5 * gap_mm),
+            ('phase_3', 0.005 * gap_mm),
+        ]:
+            pinfo = tp['phases'][pkey]
+            zr = client.get(pinfo['zip_download_url'])
+            assert zr.status_code == 200 and len(zr.data) > 0
+            with zipfile.ZipFile(io.BytesIO(zr.data)) as zf:
+                names = set(zf.namelist())
+                assert names == {prox_fn, pinfo['stl_filename'], dist_fn}, names
+                for member in names:
+                    m = trimesh.load(io.BytesIO(zf.read(member)), file_type='stl', force='mesh', process=True)
+                    assert m.is_watertight is True, f"{pkey}/{member} not watertight"
+                    assert m.is_winding_consistent is True, f"{pkey}/{member} inconsistent winding"
+                    assert m.volume > 0, f"{pkey}/{member} volume <= 0"
+
+            t_m = trimesh.load(os.path.join(app.CUT_DIR, pinfo['stl_filename']), force='mesh', process=True)
+            actual_dist = float(prox_m.bounds[0][2] - t_m.bounds[1][2])
+            assert abs(actual_dist - expected_dist) < 0.01, f"{pkey}: {actual_dist} != {expected_dist}"
+
+        # Test mm clearance (5.0 mm)
+        r4 = client.post('/api/slice', json={
+            'aligned_filename': j2['aligned_filename'],
+            'ttl_mm': j2['ttl_mm'],
+            'defect_start_pct': 20.0,
+            'defect_length_pct': 25.0,
+            'corticotomy_pct': 75.0,
+            'saw_kerf_mm': 0.5,
+            'clearance_value': 5.0,
+            'clearance_unit': 'mm',
+            'patient_name': uploaded['patient_name'],
+            'laterality': uploaded['laterality'],
+            'anatomy': uploaded['anatomy'],
+        })
+        assert r4.status_code == 200
+        p3_mm = r4.json['data']['transport_phases']['phases']['phase_3']
+        t_m3 = trimesh.load(os.path.join(app.CUT_DIR, p3_mm['stl_filename']), force='mesh', process=True)
+        actual_dist_mm = float(prox_m.bounds[0][2] - t_m3.bounds[1][2])
+        assert abs(actual_dist_mm - 5.0) < 0.01, f"mm clearance: {actual_dist_mm} != 5.0"
+
+    print("[ALL TESTS PASSED SUCCESSFULLY!]")
+
 
 if __name__ == '__main__':
     test_full_workflow()

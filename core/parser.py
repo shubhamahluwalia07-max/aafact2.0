@@ -17,7 +17,7 @@ ANATOMY_PATTERNS = [
 
 def parse_bone_filename(filename: str) -> dict:
     """
-    Parses a bone STL filename (e.g., 'Ashok_Right_Tibia.stl' or 'Balvir_Left_Tibia.stl')
+    Parses a bone STL filename (e.g., 'Patient01_Right_Tibia.stl' or 'Case02_Left_Tibia.stl')
     into its components: patient_name, laterality, anatomy.
     
     Returns:
@@ -38,7 +38,7 @@ def parse_bone_filename(filename: str) -> dict:
     is_standard = False
     
     # 1. Try strict standard regex: Name_Left/Right_AnatomyName
-    # Example: Ashok_Right_Tibia, Balvir_Left_Tibia, John_Doe_Right_Femur
+    # Example: Case01_Right_Tibia, Case02_Left_Tibia, John_Doe_Right_Femur
     std_match = re.match(r'^([A-Za-z0-9\s\-]+?)_(Left|Right|left|right)_(Tibia|Fibula|Femur|Talus|Patella|Humerus|Radius|Ulna|Pelvis|Calcaneus)$', base_name, re.IGNORECASE)
     if not std_match:
         # Also check with spaces or underscores inside patient name
@@ -115,13 +115,13 @@ def parse_bone_filename(filename: str) -> dict:
 
 if __name__ == '__main__':
     test_cases = [
-        "Ashok_Right_Tibia.stl",
-        "Balvir_Left_Tibia.stl",
+        "Case01_Right_Tibia.stl",
+        "Case02_Left_Tibia.stl",
         "John_Doe_Right_Femur.stl",
         "patient101_lt_tibia.stl",
         "right_tibia_reconstructed.stl",
         "scan_45_fibula_Left.stl",
-        "Sample_Bone.stl"
+        "Bone_Mesh.stl"
     ]
     for tc in test_cases:
         res = parse_bone_filename(tc)

@@ -28,9 +28,9 @@ RUN pip install --no-cache-dir --upgrade pip && \
 COPY . .
 
 # Ensure storage directories exist with full read/write permissions for user 1000
-RUN mkdir -p uploads outputs/aligned outputs/cut_segments sample_data && \
+RUN mkdir -p uploads outputs/aligned outputs/cut_segments && \
     chown -R user:user /app && \
-    chmod -R 777 uploads outputs sample_data
+    chmod -R 777 uploads outputs
 
 # Switch to non-root user
 USER user

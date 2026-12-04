@@ -3,10 +3,46 @@ AAFACT 2.0 - Corticotomy & Defect Slicing Engine
 Module 2: Dynamic Plane Ordering, Kerf Compensation, Watertight Capping & STL Export.
 """
 import os
+import re
 import zipfile
 import numpy as np
 import trimesh
 import manifold3d  # noqa: F401 - required backend engine for trimesh.boolean(..., engine="manifold")
+from core.parser import parse_bone_filename
+
+
+def _sanitize_token(value: str, fallback: str) -> str:
+    cleaned = re.sub(r'[^A-Za-z0-9]+', '_', (value or '').strip()).strip('_')
+    return cleaned or fallback
+
+
+def _extract_bone_metadata(
+    aligned_stl_path: str,
+    patient_name: str | None,
+    laterality: str | None,
+    anatomy: str | None,
+) -> tuple[str, str, str]:
+    base = os.path.basename(aligned_stl_path)
+    match = re.match(
+        r'^Aligned_(.+?)_(Left|Right)_([A-Za-z]+)_TTL[\d.]+mm\.stl$',
+        base,
+        re.IGNORECASE,
+    )
+    if match:
+        parsed_patient = match.group(1)
+        parsed_lat = match.group(2).capitalize()
+        parsed_anat = match.group(3).capitalize()
+    else:
+        parsed = parse_bone_filename(base)
+        parsed_patient = parsed['patient_name']
+        parsed_lat = parsed['laterality']
+        parsed_anat = parsed['anatomy']
+
+    return (
+        _sanitize_token(patient_name or parsed_patient, "Patient"),
+        _sanitize_token(laterality or parsed_lat, "Right"),
+        _sanitize_token(anatomy or parsed_anat, "Tibia"),
+    )
 
 
 def prepare_input_mesh(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
@@ -202,7 +238,11 @@ def execute_corticotomy_slicing(
     defect_length_pct: float,
     corticotomy_pct: float,
     saw_kerf_mm: float = 0.0,
-    docking_gap_mm: float = 5.0
+    clearance_value: float = 0.5,
+    clearance_unit: str = "pct",
+    patient_name: str | None = None,
+    laterality: str | None = None,
+    anatomy: str | None = None,
 ) -> dict:
     """
     Module 2 Corticotomy & Defect Slicing Engine.
@@ -236,12 +276,9 @@ def execute_corticotomy_slicing(
     raw_mesh = trimesh.load(aligned_stl_path, force='mesh', process=True)
     mesh = prepare_input_mesh(raw_mesh)
 
-    # Base filename cleanup
-    raw_name = os.path.basename(aligned_stl_path)
-    clean_base = raw_name
-    if clean_base.startswith("aligned_"):
-        clean_base = clean_base[len("aligned_"):]
-    stem, _ = os.path.splitext(clean_base)
+    safe_patient, safe_laterality, safe_anatomy = _extract_bone_metadata(
+        aligned_stl_path, patient_name, laterality, anatomy
+    )
 
     # Convert percentages to Z coordinates
     # Distance from proximal joint line d = (pct / 100) * TTL
@@ -266,9 +303,12 @@ def execute_corticotomy_slicing(
     z_defect_end = - (defect_end_pct / 100.0) * ttl_mm
     z_corticotomy = - (corticotomy_pct / 100.0) * ttl_mm
 
-    # Kerf offset and docking clearance
+    # Kerf offset and Phase 3 clearance
     half_kerf = max(0.0, float(saw_kerf_mm)) / 2.0
-    docking_gap_mm = max(0.0, float(docking_gap_mm))
+    clearance_val = max(0.0, float(clearance_value))
+    unit = (clearance_unit or "pct").strip().lower()
+    if unit not in ("pct", "mm"):
+        unit = "pct"
 
     z_mesh_min = float(mesh.bounds[0][2])
     z_mesh_max = float(mesh.bounds[1][2])
@@ -341,48 +381,68 @@ def execute_corticotomy_slicing(
         sign = -1.0
     gap_mm = max(0.0, float(gap_mm))
 
-    stage_1_dz = 0.0
-    stage_2_dz = sign * (0.5 * gap_mm)
-    stage_3_dz = sign * max(0.0, gap_mm - docking_gap_mm)
+    clearance_mm = (clearance_val / 100.0) * gap_mm if unit == "pct" else clearance_val
 
-    # Target filenames as required
-    prox_filename = f"proximal_{clean_base}"
-    trans_filename = f"transport_{clean_base}"
-    dist_filename = f"distal_{clean_base}"
-    stage1_filename = f"transport_stage1_0pct_{clean_base}"
-    stage2_filename = f"transport_stage2_50pct_{clean_base}"
-    stage3_filename = f"transport_stage3_docking_{clean_base}"
+    dz_1 = 0.0
+    dz_2 = sign * (0.50 * gap_mm)
+    dz_3 = sign * max(0.0, gap_mm - clearance_mm)
+    phase3_pct = (abs(dz_3) / gap_mm) * 100.0 if gap_mm > 0.0 else 0.0
 
+    # Sanitized descriptive clinical metadata prefix
+    meta = (
+        f"{safe_patient}_{safe_laterality}_{safe_anatomy}"
+        f"_TTL{ttl_mm:.1f}mm"
+        f"_Def{defect_start_pct:.1f}-{defect_end_pct:.1f}pct"
+        f"_Cort{corticotomy_pct:.1f}pct"
+    )
+
+    prox_filename = f"Proximal_{meta}.stl"
+    dist_filename = f"Distal_{meta}.stl"
     prox_path = os.path.join(output_dir, prox_filename)
-    trans_path = os.path.join(output_dir, trans_filename)
     dist_path = os.path.join(output_dir, dist_filename)
-    stage1_path = os.path.join(output_dir, stage1_filename)
-    stage2_path = os.path.join(output_dir, stage2_filename)
-    stage3_path = os.path.join(output_dir, stage3_filename)
 
     proximal_mesh.export(prox_path)
-    transport_mesh.export(trans_path)
     distal_mesh.export(dist_path)
 
-    for dz, stage_path in (
-        (stage_1_dz, stage1_path),
-        (stage_2_dz, stage2_path),
-        (stage_3_dz, stage3_path),
-    ):
+    p1_stl_filename = f"Transport_{meta}_Phase1_0pct_0.0mm.stl"
+    p2_stl_filename = f"Transport_{meta}_Phase2_50pct_{abs(dz_2):.1f}mm.stl"
+    p3_stl_filename = f"Transport_{meta}_Phase3_{phase3_pct:.1f}pct_{abs(dz_3):.1f}mm.stl"
+
+    p1_zip_filename = f"{meta}_Phase1_0pct_0.0mm.zip"
+    p2_zip_filename = f"{meta}_Phase2_50pct_{abs(dz_2):.1f}mm.zip"
+    p3_zip_filename = f"{meta}_Phase3_{phase3_pct:.1f}pct_{abs(dz_3):.1f}mm.zip"
+
+    phase_specs = [
+        ("phase_1", "Phase 1 (0%)", 0.0, dz_1, p1_stl_filename, p1_zip_filename),
+        ("phase_2", "Phase 2 (50%)", 50.0, dz_2, p2_stl_filename, p2_zip_filename),
+        ("phase_3", f"Phase 3 ({phase3_pct:.1f}%)", round(phase3_pct, 2), dz_3, p3_stl_filename, p3_zip_filename),
+    ]
+
+    phases_out = {}
+    for key, label, pct, dz, stl_fn, zip_fn in phase_specs:
+        stl_path = os.path.join(output_dir, stl_fn)
+        zip_path = os.path.join(output_dir, zip_fn)
+
         stage_mesh = transport_mesh.copy()
         if dz != 0.0:
             stage_mesh.apply_translation([0.0, 0.0, float(dz)])
-        stage_mesh.export(stage_path)
+        stage_mesh.export(stl_path)
 
-    # Create ZIP archive containing proximal, 3 transport stages, and distal
-    zip_filename = f"cut_segments_{stem}.zip"
-    zip_path = os.path.join(output_dir, zip_filename)
-    with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
-        zipf.write(prox_path, arcname=prox_filename)
-        zipf.write(stage1_path, arcname=stage1_filename)
-        zipf.write(stage2_path, arcname=stage2_filename)
-        zipf.write(stage3_path, arcname=stage3_filename)
-        zipf.write(dist_path, arcname=dist_filename)
+        with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
+            zipf.write(prox_path, arcname=prox_filename)
+            zipf.write(stl_path, arcname=stl_fn)
+            zipf.write(dist_path, arcname=dist_filename)
+
+        phases_out[key] = {
+            'label': label,
+            'pct': pct,
+            'dz_mm': round(dz, 4),
+            'abs_dz_mm': round(abs(dz), 4),
+            'stl_filename': stl_fn,
+            'download_url': f"/api/download/cut_segments/{stl_fn}",
+            'zip_filename': zip_fn,
+            'zip_download_url': f"/api/download/cut_segments/{zip_fn}",
+        }
 
     # Metrics
     prox_metrics = compute_segment_metrics(proximal_mesh, ttl_mm)
@@ -429,8 +489,8 @@ def execute_corticotomy_slicing(
                 'metrics': prox_metrics
             },
             'transport': {
-                'filename': trans_filename,
-                'download_url': f"/api/download/cut_segments/{trans_filename}",
+                'filename': p1_stl_filename,
+                'download_url': f"/api/download/cut_segments/{p1_stl_filename}",
                 'metrics': trans_metrics
             },
             'distal': {
@@ -439,27 +499,13 @@ def execute_corticotomy_slicing(
                 'metrics': dist_metrics
             }
         },
-        'zip_archive': {
-            'filename': zip_filename,
-            'download_url': f"/api/download/cut_segments/{zip_filename}"
-        },
-        'transport_stages': {
+        'transport_phases': {
+            'meta': meta,
             'gap_mm': round(gap_mm, 4),
-            'docking_gap_mm': round(docking_gap_mm, 4),
-            'dz': {
-                'stage_1': round(stage_1_dz, 4),
-                'stage_2': round(stage_2_dz, 4),
-                'stage_3': round(stage_3_dz, 4),
-            },
-            'filenames': {
-                'stage_1': stage1_filename,
-                'stage_2': stage2_filename,
-                'stage_3': stage3_filename,
-            },
-            'download_urls': {
-                'stage_1': f"/api/download/cut_segments/{stage1_filename}",
-                'stage_2': f"/api/download/cut_segments/{stage2_filename}",
-                'stage_3': f"/api/download/cut_segments/{stage3_filename}",
-            },
+            'clearance_value': round(clearance_val, 4),
+            'clearance_unit': unit,
+            'clearance_mm': round(clearance_mm, 4),
+            'phase3_pct': round(phase3_pct, 2),
+            'phases': phases_out,
         }
     }

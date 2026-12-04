@@ -12,21 +12,15 @@ from werkzeug.utils import secure_filename
 from core.parser import parse_bone_filename
 from core.alignment import process_bone_alignment
 from core.slicing import execute_corticotomy_slicing
-from core.sample_generator import generate_all_sample_tibias
 from check_matlab_runtime import is_matlab_runtime_v914_installed
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 ALIGNED_DIR = os.path.join(BASE_DIR, "outputs", "aligned")
 CUT_DIR = os.path.join(BASE_DIR, "outputs", "cut_segments")
-SAMPLE_DIR = os.path.join(BASE_DIR, "sample_data")
 
-for d in [UPLOAD_DIR, ALIGNED_DIR, CUT_DIR, SAMPLE_DIR]:
+for d in [UPLOAD_DIR, ALIGNED_DIR, CUT_DIR]:
     os.makedirs(d, exist_ok=True)
-
-# Generate sample files if not present
-if not os.path.isfile(os.path.join(SAMPLE_DIR, "Ashok_Right_Tibia.stl")):
-    generate_all_sample_tibias(SAMPLE_DIR)
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
 app.config['MAX_CONTENT_LENGTH'] = 250 * 1024 * 1024  # 250 MB max upload
@@ -46,55 +40,6 @@ def get_system_status():
         'matlab_runtime': details,
         'app_version': '2.0.0',
         'workspace': BASE_DIR
-    })
-
-
-@app.route('/api/samples', methods=['GET'])
-def list_samples():
-    samples = []
-    if os.path.isdir(SAMPLE_DIR):
-        for f in os.listdir(SAMPLE_DIR):
-            if f.lower().endswith('.stl'):
-                parsed = parse_bone_filename(f)
-                file_path = os.path.join(SAMPLE_DIR, f)
-                samples.append({
-                    'filename': f,
-                    'patient_name': parsed['patient_name'],
-                    'laterality': parsed['laterality'],
-                    'anatomy': parsed['anatomy'],
-                    'size_kb': round(os.path.getsize(file_path) / 1024, 1),
-                    'mesh_url': f"/api/mesh/sample/{f}"
-                })
-    return jsonify({'samples': samples})
-
-
-@app.route('/sample_data/<path:filename>')
-def serve_sample_data(filename):
-    return send_from_directory(SAMPLE_DIR, filename)
-
-
-@app.route('/api/samples/load', methods=['POST'])
-def load_sample():
-    data = request.get_json() or {}
-    sample_filename = data.get('filename', 'Ashok_Right_Tibia.stl')
-    src = os.path.join(SAMPLE_DIR, sample_filename)
-    if not os.path.isfile(src):
-        return jsonify({'error': f'Sample file {sample_filename} not found'}), 404
-
-    dest = os.path.join(UPLOAD_DIR, sample_filename)
-    import shutil
-    shutil.copy2(src, dest)
-
-    parsed = parse_bone_filename(sample_filename)
-    return jsonify({
-        'success': True,
-        'filename': sample_filename,
-        'patient_name': parsed['patient_name'],
-        'laterality': parsed['laterality'],
-        'anatomy': parsed['anatomy'],
-        'is_standard': parsed['is_standard'],
-        'size_kb': round(os.path.getsize(dest) / 1024, 1),
-        'mesh_url': f"/api/mesh/upload/{sample_filename}"
     })
 
 
@@ -158,12 +103,7 @@ def align_bone():
 
     input_path = os.path.join(UPLOAD_DIR, filename)
     if not os.path.isfile(input_path):
-        # Also check sample_data as fallback
-        alt_path = os.path.join(SAMPLE_DIR, filename)
-        if os.path.isfile(alt_path):
-            input_path = alt_path
-        else:
-            return jsonify({'error': f'File {filename} not found on server'}), 404
+        return jsonify({'error': f'File {filename} not found on server'}), 404
 
     patient_name = data.get('patient_name', 'Patient')
     laterality = data.get('laterality', 'Right')
@@ -206,7 +146,11 @@ def slice_bone():
         defect_length_pct = float(data.get('defect_length_pct', 25.0))
         corticotomy_pct = float(data.get('corticotomy_pct', 75.0))
         saw_kerf_mm = float(data.get('saw_kerf_mm', 0.0))
-        docking_gap_mm = float(data.get('docking_gap_mm', 5.0))
+        clearance_value = float(data.get('clearance_value', 0.5))
+        clearance_unit = str(data.get('clearance_unit', 'pct'))
+        patient_name = data.get('patient_name')
+        laterality = data.get('laterality')
+        anatomy = data.get('anatomy')
 
         res = execute_corticotomy_slicing(
             aligned_stl_path=aligned_path,
@@ -216,7 +160,11 @@ def slice_bone():
             defect_length_pct=defect_length_pct,
             corticotomy_pct=corticotomy_pct,
             saw_kerf_mm=saw_kerf_mm,
-            docking_gap_mm=docking_gap_mm
+            clearance_value=clearance_value,
+            clearance_unit=clearance_unit,
+            patient_name=patient_name,
+            laterality=laterality,
+            anatomy=anatomy,
         )
 
         # Add mesh URLs for 3D viewer
@@ -240,7 +188,6 @@ def serve_mesh(folder, filename):
         'upload': UPLOAD_DIR,
         'aligned': ALIGNED_DIR,
         'cut_segments': CUT_DIR,
-        'sample': SAMPLE_DIR
     }
     target_dir = folder_map.get(folder)
     if not target_dir or not os.path.isfile(os.path.join(target_dir, filename)):
@@ -260,7 +207,6 @@ def download_file(folder, filename):
         'aligned': ALIGNED_DIR,
         'cut_segments': CUT_DIR,
         'upload': UPLOAD_DIR,
-        'sample': SAMPLE_DIR
     }
     target_dir = folder_map.get(folder)
     if not target_dir:

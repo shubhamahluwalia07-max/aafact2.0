@@ -1,42 +1,34 @@
 /**
- * AAFACT 2.0 - Main Frontend Application Logic
- * Lead Python & 3D Geometry Engineer
+ * AAFACT 2.0 - Frontend Application Controller
  */
 
 document.addEventListener('DOMContentLoaded', () => {
-  // Initialize 3D Viewport
   const viewer = new BoneViewer3D('three-canvas');
 
-  // Application State
   const state = {
     currentFile: null,
-    patientName: "Ashok",
-    laterality: "Right",
-    anatomy: "Tibia",
-    isStandard: true,
+    patientName: '',
+    laterality: 'Right',
+    anatomy: 'Tibia',
     rawGeometry: null,
     alignedGeometry: null,
-    
-    // Alignment Results
+
     alignedFilename: null,
     alignedMeshUrl: null,
     ttlMm: 375.0,
-    
-    // Cutting Parameters
+
     defectStartPct: 20.0,
     defectLengthPct: 25.0,
     corticotomyPct: 75.0,
     sawKerfMm: 0.0,
-    dockingGapMm: 5.0,
-    activeTransportStage: 'stage_1',
-    
-    // Slicing Results
+    clearanceValue: 0.5,
+    clearanceUnit: 'pct',
+    activeTransportPhase: 'phase_1',
+
     sliceData: null
   };
 
-  // DOM Elements
   const els = {
-    // Stepper Tabs
     tabBtn1: document.getElementById('tab-btn-1'),
     tabBtn2: document.getElementById('tab-btn-2'),
     tabBtn3: document.getElementById('tab-btn-3'),
@@ -44,22 +36,16 @@ document.addEventListener('DOMContentLoaded', () => {
     tabContent2: document.getElementById('tab-content-2'),
     tabContent3: document.getElementById('tab-content-3'),
 
-    // System Status
-    matlabStatusDot: document.getElementById('matlab-status-dot'),
-    matlabStatusText: document.getElementById('matlab-status-text'),
+    activeBoneChip: document.getElementById('active-bone-chip'),
     activeBoneBadge: document.getElementById('active-bone-badge'),
 
-    // Module 1 Elements
     dropzone: document.getElementById('dropzone'),
     fileInput: document.getElementById('file-input'),
-    sampleAshokBtn: document.getElementById('sample-ashok-btn'),
-    sampleBalvirBtn: document.getElementById('sample-balvir-btn'),
     metaCard: document.getElementById('metadata-card'),
     inputPatientName: document.getElementById('input-patient-name'),
     selectAnatomy: document.getElementById('select-anatomy'),
     latOptionRight: document.getElementById('lat-option-right'),
     latOptionLeft: document.getElementById('lat-option-left'),
-    standardBadge: document.getElementById('standard-filename-badge'),
     btnRunAlignment: document.getElementById('btn-run-alignment'),
     alignmentCard: document.getElementById('alignment-card'),
     readoutTtl: document.getElementById('readout-ttl'),
@@ -69,51 +55,48 @@ document.addEventListener('DOMContentLoaded', () => {
     btnDownloadAligned: document.getElementById('btn-download-aligned'),
     btnProceedModule2: document.getElementById('btn-proceed-module2'),
 
-    // Module 2 Elements
     presetABtn: document.getElementById('preset-a-btn'),
     presetBBtn: document.getElementById('preset-b-btn'),
     ttlInputModule2: document.getElementById('input-ttl-module2'),
-    
+
     sliderDefectStart: document.getElementById('slider-defect-start'),
     inputDefectStartPct: document.getElementById('input-defect-start-pct'),
     inputDefectStartMm: document.getElementById('input-defect-start-mm'),
-    
+
     sliderDefectLength: document.getElementById('slider-defect-length'),
     inputDefectLengthPct: document.getElementById('input-defect-length-pct'),
     inputDefectLengthMm: document.getElementById('input-defect-length-mm'),
-    
+
     readoutDefectEndPct: document.getElementById('readout-defect-end-pct'),
     readoutDefectEndMm: document.getElementById('readout-defect-end-mm'),
-    
+
     sliderCorticotomy: document.getElementById('slider-corticotomy'),
     inputCorticotomyPct: document.getElementById('input-corticotomy-pct'),
     inputCorticotomyMm: document.getElementById('input-corticotomy-mm'),
-    
+
     inputSawKerfMm: document.getElementById('input-saw-kerf-mm'),
-    inputDockingGapMm: document.getElementById('input-docking-gap-mm'),
-    planeOrderingBadge: document.getElementById('plane-ordering-badge'),
-    schematicProximal: document.getElementById('schematic-proximal'),
-    schematicTransport: document.getElementById('schematic-transport'),
-    schematicDefect: document.getElementById('schematic-defect'),
-    schematicDistal: document.getElementById('schematic-distal'),
+    inputPhase3Clearance: document.getElementById('input-phase3-clearance'),
+    phase3ClearanceUnitLabel: document.getElementById('phase3-clearance-unit-label'),
+    clearanceUnitPct: document.getElementById('clearance-unit-pct'),
+    clearanceUnitMm: document.getElementById('clearance-unit-mm'),
     btnRunSlicing: document.getElementById('btn-run-slicing'),
 
-    // Module 3 Elements
     segmentCards: document.getElementById('segment-cards-container'),
-    transportStageToggle: document.getElementById('transport-stage-toggle'),
-    btnStage3: document.getElementById('btn-stage-3'),
-    btnDownloadZip: document.getElementById('btn-download-zip'),
+    transportPhaseToggle: document.getElementById('transport-phase-toggle'),
+    btnPhase3: document.getElementById('btn-phase-3'),
+    btnDownloadZipPhase1: document.getElementById('btn-download-zip-phase1'),
+    btnDownloadZipPhase2: document.getElementById('btn-download-zip-phase2'),
+    btnDownloadZipPhase3: document.getElementById('btn-download-zip-phase3'),
     btnStartNewCase: document.getElementById('btn-start-new-case'),
 
-    // Overlay
     loadingOverlay: document.getElementById('loading-overlay'),
-    loadingText: document.getElementById('loading-text'),
-
-    // Viewport HUD
-    transportSliderHud: document.getElementById('transport-slider-hud'),
-    transportOffsetSlider: document.getElementById('transport-offset-slider'),
-    transportOffsetVal: document.getElementById('transport-offset-val')
+    loadingText: document.getElementById('loading-text')
   };
+
+  function sanitizeToken(val, fallback) {
+    const cleaned = String(val || '').trim().replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    return cleaned || fallback;
+  }
 
   /* ----------------------------------------------------
      STEPPER NAVIGATION
@@ -153,63 +136,40 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   /* ----------------------------------------------------
-     SYSTEM STATUS CHECK
+     FILE UPLOAD
   ---------------------------------------------------- */
-  async function checkSystemStatus() {
-    try {
-      const res = await fetch('/api/status');
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      const data = await res.json();
-      if (data.matlab_runtime && data.matlab_runtime.installed) {
-        els.matlabStatusDot.className = 'status-dot active';
-        els.matlabStatusText.textContent = `MATLAB Runtime R2023a (Ready)`;
-      } else {
-        els.matlabStatusDot.className = 'status-dot warning';
-        els.matlabStatusText.textContent = `Native Geometry Engine (Active)`;
-      }
-    } catch (e) {
-      console.log("Static mode active (Client-Side 3D Engine):", e);
-      els.matlabStatusDot.className = 'status-dot active';
-      els.matlabStatusText.textContent = `Client-Side 3D Engine (Ready)`;
+  function updateActiveBoneHeader() {
+    if (!state.patientName) {
+      els.activeBoneChip.style.display = 'none';
+      els.activeBoneBadge.textContent = '';
+      return;
     }
+    els.activeBoneChip.style.display = 'inline-flex';
+    els.activeBoneBadge.textContent = `${state.patientName} (${state.laterality} ${state.anatomy})`;
   }
-  checkSystemStatus();
 
-  /* ----------------------------------------------------
-     FILE UPLOAD & SAMPLE LOADING
-  ---------------------------------------------------- */
   function populateMetadata(parsed, geometry = null) {
     state.currentFile = parsed.filename;
-    state.patientName = parsed.patient_name || "Ashok";
-    state.laterality = parsed.laterality || "Right";
-    state.anatomy = parsed.anatomy || "Tibia";
-    state.isStandard = parsed.is_standard;
-    if (geometry) {
-      state.rawGeometry = geometry;
-    }
+    state.patientName = parsed.patient_name || 'Patient';
+    state.laterality = parsed.laterality || 'Right';
+    state.anatomy = parsed.anatomy || 'Tibia';
+    state.rawGeometry = geometry;
+    state.alignedGeometry = null;
+    state.alignedFilename = null;
+    state.sliceData = null;
 
     els.inputPatientName.value = state.patientName;
     els.selectAnatomy.value = state.anatomy;
     setLaterality(state.laterality);
-
-    if (state.isStandard) {
-      els.standardBadge.textContent = "Standard Match";
-      els.standardBadge.className = "version-pill";
-      els.standardBadge.style.color = "#34d399";
-      els.standardBadge.style.borderColor = "rgba(52, 211, 153, 0.3)";
-    } else {
-      els.standardBadge.textContent = "Custom Token Match";
-      els.standardBadge.className = "version-pill";
-      els.standardBadge.style.color = "#f59e0b";
-      els.standardBadge.style.borderColor = "rgba(245, 158, 11, 0.3)";
-    }
+    updateActiveBoneHeader();
 
     els.metaCard.style.display = 'flex';
+    els.alignmentCard.style.display = 'none';
     els.btnRunAlignment.disabled = false;
-    els.activeBoneBadge.textContent = `${state.patientName} (${state.laterality} ${state.anatomy})`;
+    els.tabBtn2.classList.add('disabled');
+    els.tabBtn3.classList.add('disabled');
 
-    // Load mesh into 3D viewer
-    showLoading(true, "Loading 3D Mesh...");
+    showLoading(true, 'Loading 3D mesh...');
     const target = geometry || parsed.mesh_url;
     viewer.loadBoneMesh(target, (meta) => {
       showLoading(false);
@@ -218,7 +178,7 @@ document.addEventListener('DOMContentLoaded', () => {
       viewer.updateRuler(meta.ttl);
     }, (err) => {
       showLoading(false);
-      console.error("Failed to load bone mesh:", err);
+      console.error('Failed to load bone mesh:', err);
     });
   }
 
@@ -226,14 +186,20 @@ document.addEventListener('DOMContentLoaded', () => {
     state.laterality = lat;
     els.latOptionRight.classList.toggle('active', lat === 'Right');
     els.latOptionLeft.classList.toggle('active', lat === 'Left');
+    updateActiveBoneHeader();
   }
 
   els.latOptionRight.addEventListener('click', () => setLaterality('Right'));
   els.latOptionLeft.addEventListener('click', () => setLaterality('Left'));
-  els.inputPatientName.addEventListener('input', (e) => state.patientName = e.target.value);
-  els.selectAnatomy.addEventListener('change', (e) => state.anatomy = e.target.value);
+  els.inputPatientName.addEventListener('input', (e) => {
+    state.patientName = e.target.value;
+    updateActiveBoneHeader();
+  });
+  els.selectAnatomy.addEventListener('change', (e) => {
+    state.anatomy = e.target.value;
+    updateActiveBoneHeader();
+  });
 
-  // Drag and drop
   els.dropzone.addEventListener('click', () => els.fileInput.click());
   els.dropzone.addEventListener('dragover', (e) => {
     e.preventDefault();
@@ -258,12 +224,31 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!files || files.length === 0) return;
     const file = files[0];
     if (!file.name.toLowerCase().endsWith('.stl')) {
-      alert("Please upload an STL 3D mesh (.stl)");
+      alert('Please upload an STL 3D mesh (.stl)');
       return;
     }
 
-    showLoading(true, `Reading ${file.name}...`);
-    // Direct client FileReader: instant loading, zero latency, zero server required
+    showLoading(true, `Uploading ${file.name}...`);
+
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await fetch('/api/upload', {
+        method: 'POST',
+        body: formData
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && data.uploaded && data.uploaded.length > 0) {
+          showLoading(false);
+          populateMetadata(data.uploaded[0], null);
+          return;
+        }
+      }
+    } catch (err) {
+      console.log('Backend upload unavailable, falling back to client parser:', err);
+    }
+
     const reader = new FileReader();
     reader.onload = function (e) {
       try {
@@ -276,58 +261,16 @@ document.addEventListener('DOMContentLoaded', () => {
         populateMetadata(parsed, geometry);
       } catch (err) {
         showLoading(false);
-        console.error("Client parsing error:", err);
-        alert("Could not parse 3D STL mesh: " + err.message);
+        console.error('Client parsing error:', err);
+        alert('Could not parse STL mesh: ' + err.message);
       }
     };
     reader.onerror = function () {
       showLoading(false);
-      alert("Failed to read file.");
+      alert('Failed to read file.');
     };
     reader.readAsArrayBuffer(file);
   }
-
-  // Quick load samples
-  async function loadSampleFile(filename) {
-    showLoading(true, `Loading sample ${filename}...`);
-    try {
-      const res = await fetch('/api/samples/load', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filename })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success) {
-          showLoading(false);
-          populateMetadata(data);
-          return;
-        }
-      }
-    } catch (e) {
-      console.log("Backend sample load unavailable, falling back to static fetch:", e);
-    }
-
-    // Static fallback for Vercel / Hugging Face Static
-    try {
-      const url = `sample_data/${filename}`;
-      const res = await fetch(url);
-      if (!res.ok) throw new Error("Could not fetch " + url);
-      const buffer = await res.arrayBuffer();
-      const geometry = viewer.stlLoader.parse(buffer);
-      const parsed = ClientEngine.parseBoneFilename(filename);
-      parsed.filename = filename;
-      parsed.size_kb = Math.round((buffer.byteLength / 1024) * 10) / 10;
-      showLoading(false);
-      populateMetadata(parsed, geometry);
-    } catch (err) {
-      showLoading(false);
-      alert("Error loading sample file: " + err.message);
-    }
-  }
-
-  els.sampleAshokBtn.addEventListener('click', () => loadSampleFile('Ashok_Right_Tibia.stl'));
-  els.sampleBalvirBtn.addEventListener('click', () => loadSampleFile('Balvir_Left_Tibia.stl'));
 
   /* ----------------------------------------------------
      MODULE 1: ALIGNMENT & Z-ORIGIN REGISTRATION
@@ -335,9 +278,8 @@ document.addEventListener('DOMContentLoaded', () => {
   els.btnRunAlignment.addEventListener('click', async () => {
     if (!state.currentFile && !state.rawGeometry && !viewer.currentMesh) return;
 
-    showLoading(true, "Executing AAFACT Alignment & Tibial Plateau Z-Origin Registration...");
+    showLoading(true, 'Executing bone alignment...');
 
-    // If backend is active and rawGeometry is not solely client-side, try API first
     if (!state.rawGeometry && state.currentFile) {
       try {
         const res = await fetch('/api/align', {
@@ -361,12 +303,11 @@ document.addEventListener('DOMContentLoaded', () => {
             els.readoutTtl.textContent = `${d.ttl_mm.toFixed(1)} mm`;
             els.readoutZPlateau.textContent = `${d.proximal_z_origin.toFixed(1)} mm`;
             els.readoutZDistal.textContent = `${d.distal_z_end.toFixed(1)} mm`;
-            els.readoutVolume.textContent = d.volume_cm3 ? `${d.volume_cm3} cm³` : "Calculated";
+            els.readoutVolume.textContent = d.volume_cm3 ? `${d.volume_cm3} cm³` : 'Calculated';
 
             els.alignmentCard.style.display = 'flex';
             els.btnDownloadAligned.href = d.download_url;
-            els.btnDownloadAligned.style.display = 'inline-flex';
-            els.btnProceedModule2.style.display = 'inline-flex';
+            els.btnDownloadAligned.download = d.aligned_filename;
             els.tabBtn2.classList.remove('disabled');
 
             viewer.loadBoneMesh(d.mesh_url, () => {
@@ -377,21 +318,23 @@ document.addEventListener('DOMContentLoaded', () => {
           }
         }
       } catch (e) {
-        console.log("Backend alignment unavailable, running client engine:", e);
+        console.log('Backend alignment unavailable, running client engine:', e);
       }
     }
 
-    // Client-Side 3D Vertex PCA Alignment Engine
     try {
       const sourceGeo = state.rawGeometry || (viewer.currentMesh ? viewer.currentMesh.geometry : null);
-      if (!sourceGeo) throw new Error("No 3D geometry loaded");
+      if (!sourceGeo) throw new Error('No 3D geometry loaded');
 
       const res = ClientEngine.alignBoneMesh(sourceGeo, state.laterality, state.anatomy);
       state.alignedGeometry = res.geometry;
-      state.alignedFilename = `${state.patientName}_${state.laterality}_${state.anatomy}_Aligned.stl`;
       state.ttlMm = res.ttl_mm;
 
-      // Create binary STL blob for download
+      const safePatient = sanitizeToken(state.patientName, 'Patient');
+      const safeLat = sanitizeToken(state.laterality, 'Right');
+      const safeAnat = sanitizeToken(state.anatomy, 'Tibia');
+      state.alignedFilename = `Aligned_${safePatient}_${safeLat}_${safeAnat}_TTL${res.ttl_mm.toFixed(1)}mm.stl`;
+
       const stlBytes = ClientEngine.createBinarySTL(res.geometry.attributes.position.array);
       const stlBlob = new Blob([stlBytes], { type: 'model/stl' });
       const stlUrl = URL.createObjectURL(stlBlob);
@@ -399,7 +342,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const m = ClientEngine.computeMetrics(res.geometry.attributes.position.array, res.ttl_mm);
 
-      // Update readouts
       els.readoutTtl.textContent = `${res.ttl_mm.toFixed(1)} mm`;
       els.readoutZPlateau.textContent = `${res.proximal_z_origin.toFixed(1)} mm`;
       els.readoutZDistal.textContent = `${res.distal_z_end.toFixed(1)} mm`;
@@ -408,8 +350,6 @@ document.addEventListener('DOMContentLoaded', () => {
       els.alignmentCard.style.display = 'flex';
       els.btnDownloadAligned.href = stlUrl;
       els.btnDownloadAligned.download = state.alignedFilename;
-      els.btnDownloadAligned.style.display = 'inline-flex';
-      els.btnProceedModule2.style.display = 'inline-flex';
       els.tabBtn2.classList.remove('disabled');
 
       viewer.loadBoneMesh(res.geometry, () => {
@@ -418,7 +358,7 @@ document.addEventListener('DOMContentLoaded', () => {
       showLoading(false);
     } catch (err) {
       showLoading(false);
-      alert("Alignment error: " + err.message);
+      alert('Alignment error: ' + err.message);
     }
   });
 
@@ -427,11 +367,10 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   /* ----------------------------------------------------
-     MODULE 2: CLINICAL PRESETS & BI-DIRECTIONAL INPUTS
+     MODULE 2: CLINICAL PRESETS & CUTTING INPUTS
   ---------------------------------------------------- */
   function applyPreset(presetType) {
     if (presetType === 'A') {
-      // Preset A (Standard 25% Defect)
       state.defectStartPct = 20.0;
       state.defectLengthPct = 25.0;
       state.corticotomyPct = 75.0;
@@ -439,8 +378,6 @@ document.addEventListener('DOMContentLoaded', () => {
       els.presetABtn.classList.add('active');
       els.presetBBtn.classList.remove('active');
     } else if (presetType === 'B') {
-      // Preset B (Mid-Shaft Centered 20% Defect)
-      // 50% midpoint: start = 40%, end = 60%, size = 20%, Corticotomy = 20%
       state.defectStartPct = 40.0;
       state.defectLengthPct = 20.0;
       state.corticotomyPct = 20.0;
@@ -458,86 +395,28 @@ document.addEventListener('DOMContentLoaded', () => {
     const ttl = state.ttlMm;
     els.ttlInputModule2.value = ttl.toFixed(1);
 
-    // Defect Start
     els.sliderDefectStart.value = state.defectStartPct;
     els.inputDefectStartPct.value = state.defectStartPct.toFixed(1);
     els.inputDefectStartMm.value = ((state.defectStartPct / 100.0) * ttl).toFixed(1);
 
-    // Defect Length
     els.sliderDefectLength.value = state.defectLengthPct;
     els.inputDefectLengthPct.value = state.defectLengthPct.toFixed(1);
     els.inputDefectLengthMm.value = ((state.defectLengthPct / 100.0) * ttl).toFixed(1);
 
-    // Defect End (Computed)
     const defectEndPct = Math.min(100.0, state.defectStartPct + state.defectLengthPct);
     const defectEndMm = (defectEndPct / 100.0) * ttl;
     els.readoutDefectEndPct.textContent = `${defectEndPct.toFixed(1)}%`;
     els.readoutDefectEndMm.textContent = `${defectEndMm.toFixed(1)} mm`;
 
-    // Corticotomy
     els.sliderCorticotomy.value = state.corticotomyPct;
     els.inputCorticotomyPct.value = state.corticotomyPct.toFixed(1);
     els.inputCorticotomyMm.value = ((state.corticotomyPct / 100.0) * ttl).toFixed(1);
 
-    // Kerf
     els.inputSawKerfMm.value = state.sawKerfMm.toFixed(1);
 
-    // Dynamic Plane Ordering Logic & Schematic
-    updateDynamicSchematic(state.defectStartPct, defectEndPct, state.corticotomyPct);
-
-    // Update 3D Viewport Planes
     viewer.updateCuttingPlanes(ttl, state.defectStartPct, state.defectLengthPct, state.corticotomyPct);
   }
 
-  function updateDynamicSchematic(startPct, endPct, cortPct) {
-    if (cortPct < startPct) {
-      els.planeOrderingBadge.textContent = "Proximal Corticotomy (Corticotomy < Defect Start)";
-      els.planeOrderingBadge.style.color = "#38bdf8";
-
-      // 1. Proximal (0 to cort)
-      els.schematicProximal.style.width = `${cortPct}%`;
-      els.schematicProximal.textContent = `Prox (${cortPct.toFixed(0)}%)`;
-
-      // 2. Transport (cort to start)
-      const transW = startPct - cortPct;
-      els.schematicTransport.style.width = `${transW}%`;
-      els.schematicTransport.textContent = `Transport (${transW.toFixed(0)}%)`;
-
-      // 3. Defect (start to end)
-      const defW = endPct - startPct;
-      els.schematicDefect.style.width = `${defW}%`;
-      els.schematicDefect.textContent = `Defect (${defW.toFixed(0)}%)`;
-
-      // 4. Distal (end to 100)
-      const distW = 100 - endPct;
-      els.schematicDistal.style.width = `${distW}%`;
-      els.schematicDistal.textContent = `Distal (${distW.toFixed(0)}%)`;
-    } else {
-      els.planeOrderingBadge.textContent = "Distal Corticotomy (Corticotomy > Defect End)";
-      els.planeOrderingBadge.style.color = "#f59e0b";
-
-      // 1. Proximal (0 to start)
-      els.schematicProximal.style.width = `${startPct}%`;
-      els.schematicProximal.textContent = `Prox (${startPct.toFixed(0)}%)`;
-
-      // 2. Defect (start to end)
-      const defW = endPct - startPct;
-      els.schematicDefect.style.width = `${defW}%`;
-      els.schematicDefect.textContent = `Defect (${defW.toFixed(0)}%)`;
-
-      // 3. Transport (end to cort)
-      const transW = cortPct - endPct;
-      els.schematicTransport.style.width = `${transW}%`;
-      els.schematicTransport.textContent = `Transport (${transW.toFixed(0)}%)`;
-
-      // 4. Distal (cort to 100)
-      const distW = 100 - cortPct;
-      els.schematicDistal.style.width = `${distW}%`;
-      els.schematicDistal.textContent = `Distal (${distW.toFixed(0)}%)`;
-    }
-  }
-
-  // Defect Start Event Listeners
   els.sliderDefectStart.addEventListener('input', (e) => {
     state.defectStartPct = parseFloat(e.target.value);
     updateCuttingPlanesAndInputs();
@@ -552,7 +431,6 @@ document.addEventListener('DOMContentLoaded', () => {
     updateCuttingPlanesAndInputs();
   });
 
-  // Defect Length Event Listeners
   els.sliderDefectLength.addEventListener('input', (e) => {
     state.defectLengthPct = parseFloat(e.target.value);
     updateCuttingPlanesAndInputs();
@@ -567,7 +445,6 @@ document.addEventListener('DOMContentLoaded', () => {
     updateCuttingPlanesAndInputs();
   });
 
-  // Corticotomy Event Listeners
   els.sliderCorticotomy.addEventListener('input', (e) => {
     state.corticotomyPct = parseFloat(e.target.value);
     updateCuttingPlanesAndInputs();
@@ -582,19 +459,26 @@ document.addEventListener('DOMContentLoaded', () => {
     updateCuttingPlanesAndInputs();
   });
 
-  // Saw Kerf Listener
   els.inputSawKerfMm.addEventListener('change', (e) => {
     state.sawKerfMm = Math.max(0, parseFloat(e.target.value) || 0);
   });
 
-  // Docking Gap Listener
-  els.inputDockingGapMm.addEventListener('change', (e) => {
-    const parsedGap = parseFloat(e.target.value);
-    state.dockingGapMm = Number.isFinite(parsedGap) ? Math.max(0, parsedGap) : 5.0;
-    e.target.value = state.dockingGapMm;
+  function setClearanceUnit(unit) {
+    state.clearanceUnit = unit === 'mm' ? 'mm' : 'pct';
+    els.clearanceUnitPct.classList.toggle('active', state.clearanceUnit === 'pct');
+    els.clearanceUnitMm.classList.toggle('active', state.clearanceUnit === 'mm');
+    els.phase3ClearanceUnitLabel.textContent = state.clearanceUnit === 'pct' ? '%' : 'mm';
+    els.inputPhase3Clearance.step = state.clearanceUnit === 'pct' ? '0.1' : '0.5';
+  }
+
+  els.clearanceUnitPct.addEventListener('click', () => setClearanceUnit('pct'));
+  els.clearanceUnitMm.addEventListener('click', () => setClearanceUnit('mm'));
+  els.inputPhase3Clearance.addEventListener('change', (e) => {
+    const parsed = parseFloat(e.target.value);
+    state.clearanceValue = Number.isFinite(parsed) ? Math.max(0, parsed) : 0.5;
+    e.target.value = state.clearanceValue;
   });
 
-  // Manual TTL Edit Listener
   els.ttlInputModule2.addEventListener('change', (e) => {
     const newTtl = parseFloat(e.target.value);
     if (newTtl && newTtl > 50 && newTtl < 800) {
@@ -605,20 +489,19 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   /* ----------------------------------------------------
-     MODULE 2: EXECUTE WATERTIGHT CORTICOTOMY
+     MODULE 2: EXECUTE CORTICOTOMY SLICING
   ---------------------------------------------------- */
   els.btnRunSlicing.addEventListener('click', async () => {
     if (!state.alignedFilename && !state.alignedGeometry) {
-      alert("Please execute AAFACT alignment in Module 1 first.");
+      alert('Please execute alignment in Step 1 first.');
       return;
     }
 
-    const parsedGap = parseFloat(els.inputDockingGapMm.value);
-    state.dockingGapMm = Number.isFinite(parsedGap) ? Math.max(0, parsedGap) : 5.0;
+    const parsedClearance = parseFloat(els.inputPhase3Clearance.value);
+    state.clearanceValue = Number.isFinite(parsedClearance) ? Math.max(0, parsedClearance) : 0.5;
 
-    showLoading(true, "Executing Watertight Corticotomy & Manifold Planar Capping...");
+    showLoading(true, 'Executing watertight slicing...');
 
-    // If backend is active and rawGeometry is not strictly client-side, try API
     if (!state.alignedGeometry && state.alignedFilename) {
       try {
         const res = await fetch('/api/slice', {
@@ -631,7 +514,11 @@ document.addEventListener('DOMContentLoaded', () => {
             defect_length_pct: state.defectLengthPct,
             corticotomy_pct: state.corticotomyPct,
             saw_kerf_mm: state.sawKerfMm,
-            docking_gap_mm: state.dockingGapMm
+            clearance_value: state.clearanceValue,
+            clearance_unit: state.clearanceUnit,
+            patient_name: state.patientName,
+            laterality: state.laterality,
+            anatomy: state.anatomy
           })
         });
         if (res.ok) {
@@ -642,28 +529,25 @@ document.addEventListener('DOMContentLoaded', () => {
             renderSlicingResults(resp.data);
             switchTab(3);
 
-            // Load 3D segmented meshes
             const meshUrls = {
               proximal: resp.data.segments.proximal.mesh_url,
               transport: resp.data.segments.transport.mesh_url,
               distal: resp.data.segments.distal.mesh_url
             };
             viewer.loadSegmentedMeshes(meshUrls, () => {
-              selectTransportStage('stage_1');
-              els.transportSliderHud.classList.add('visible');
+              selectTransportPhase('phase_1');
             });
             return;
           }
         }
       } catch (err) {
-        console.log("Backend slicing unavailable, falling back to client-side engine:", err);
+        console.log('Backend slicing unavailable, falling back to client-side engine:', err);
       }
     }
 
-    // Client-Side Watertight Corticotomy Engine
     try {
       const geo = state.alignedGeometry || (viewer.currentMesh ? viewer.currentMesh.geometry : null);
-      if (!geo) throw new Error("No aligned 3D geometry found");
+      if (!geo) throw new Error('No aligned 3D geometry found');
 
       const sliceRes = ClientEngine.executeCorticotomySlicing(
         geo,
@@ -672,8 +556,12 @@ document.addEventListener('DOMContentLoaded', () => {
         state.defectLengthPct,
         state.corticotomyPct,
         state.sawKerfMm,
-        state.alignedFilename || "bone_aligned.stl",
-        state.dockingGapMm
+        state.alignedFilename || 'bone.stl',
+        state.clearanceValue,
+        state.clearanceUnit,
+        state.patientName,
+        state.laterality,
+        state.anatomy
       );
 
       showLoading(false);
@@ -682,154 +570,172 @@ document.addEventListener('DOMContentLoaded', () => {
       switchTab(3);
 
       viewer.loadSegmentedMeshes(sliceRes.geometries, () => {
-        selectTransportStage('stage_1');
-        els.transportSliderHud.classList.add('visible');
+        selectTransportPhase('phase_1');
       });
     } catch (err) {
       showLoading(false);
-      console.error("Client slicing failed:", err);
-      alert("Slicing error: " + err.message);
+      console.error('Client slicing failed:', err);
+      alert('Slicing error: ' + err.message);
     }
   });
 
   /* ----------------------------------------------------
-     MODULE 3: RENDER SEGMENT BREAKDOWN & EXPORTS
+     MODULE 3: RENDER SEGMENT BREAKDOWN & 3 PHASE ZIPS
   ---------------------------------------------------- */
   function renderSlicingResults(data) {
     els.segmentCards.innerHTML = '';
 
     const segmentsConfig = [
-      { key: 'proximal', name: 'Proximal Segment', color: '#10b981', desc: 'Stationary anchor segment containing the tibial plateau joint line' },
-      { key: 'transport', name: 'Transport Segment', color: '#0ea5e9', desc: 'Osteotomy bone block distracted across defect during treatment' },
-      { key: 'distal', name: 'Distal Segment', color: '#f59e0b', desc: 'Stationary anchor segment extending to distal pilon joint line' }
+      { key: 'proximal', name: 'Proximal segment', dotClass: 'proximal' },
+      { key: 'transport', name: 'Transport segment', dotClass: 'transport' },
+      { key: 'distal', name: 'Distal segment', dotClass: 'distal' }
     ];
 
     segmentsConfig.forEach(cfg => {
       const seg = data.segments[cfg.key];
       const m = seg.metrics;
       const isTransport = cfg.key === 'transport';
-      const stages = data.transport_stages;
-      const downloadUrl = (isTransport && stages && stages.download_urls && stages.download_urls[state.activeTransportStage])
-        ? stages.download_urls[state.activeTransportStage]
-        : seg.download_url;
-      const downloadName = (isTransport && stages && stages.filenames && stages.filenames[state.activeTransportStage])
-        ? stages.filenames[state.activeTransportStage]
-        : seg.filename;
+      const phases = data.transport_phases && data.transport_phases.phases;
+      const activePhaseInfo = (isTransport && phases && phases[state.activeTransportPhase]) ? phases[state.activeTransportPhase] : null;
+      const downloadUrl = activePhaseInfo ? activePhaseInfo.download_url : seg.download_url;
+      const downloadName = activePhaseInfo ? activePhaseInfo.stl_filename : seg.filename;
 
       const card = document.createElement('div');
       card.className = 'ui-card';
       card.innerHTML = `
-        <div class="card-title" style="color: ${cfg.color}">
-          <span>● ${cfg.name}</span>
-          <span class="version-pill" style="color: ${cfg.color}; border-color: ${cfg.color}55">${m.length_pct}% TTL</span>
+        <div class="card-title">
+          <span><span class="segment-dot ${cfg.dotClass}"></span>${cfg.name}</span>
+          <span class="metric-val">${m.length_pct}%</span>
         </div>
-        <p style="font-size: 11px; color: var(--text-dim);">${cfg.desc}</p>
-        <div class="metric-row">
-          <span class="metric-label">Longitudinal Length:</span>
-          <span class="metric-val">${m.length_mm} mm</span>
+        <div>
+          <div class="metric-row">
+            <span class="metric-label">Length</span>
+            <span class="metric-val">${m.length_mm} mm</span>
+          </div>
+          <div class="metric-row">
+            <span class="metric-label">Z span</span>
+            <span class="metric-val">${m.z_max} to ${m.z_min} mm</span>
+          </div>
+          <div class="metric-row">
+            <span class="metric-label">Watertight</span>
+            <span class="metric-val ${m.is_watertight ? 'highlight-success' : 'highlight-warning'}">${m.is_watertight ? 'Yes' : 'No'}</span>
+          </div>
+          <div class="metric-row">
+            <span class="metric-label">Volume</span>
+            <span class="metric-val">${m.volume_cm3} cm³</span>
+          </div>
         </div>
-        <div class="metric-row">
-          <span class="metric-label">Z Span:</span>
-          <span class="metric-val">${m.z_max} mm to ${m.z_min} mm</span>
-        </div>
-        <div class="metric-row">
-          <span class="metric-label">Watertight Solid:</span>
-          <span class="metric-val" style="color: ${m.is_watertight ? '#34d399' : '#f59e0b'}">${m.is_watertight ? 'Yes (Solid 3D Printable)' : 'Capped Manifold'}</span>
-        </div>
-        <div class="metric-row">
-          <span class="metric-label">Volume:</span>
-          <span class="metric-val">${m.volume_cm3} cm³</span>
-        </div>
-        <div style="display: flex; gap: 8px; margin-top: 4px;">
-          <a ${isTransport ? 'id="btn-download-transport-stl"' : ''} href="${downloadUrl}" download="${downloadName}" class="btn-success" style="flex: 1; text-align: center; justify-content: center;">
-            Download STL
-          </a>
-        </div>
+        <a ${isTransport ? 'id="btn-download-transport-stl"' : ''} href="${downloadUrl}" download="${downloadName}" class="btn-secondary">
+          Download STL
+        </a>
       `;
       els.segmentCards.appendChild(card);
     });
 
-    // Defect Void Summary Card
     const defectCard = document.createElement('div');
     defectCard.className = 'ui-card';
     defectCard.innerHTML = `
-      <div class="card-title" style="color: #ef4444">
-        <span>Resected Defect Void (Deleted Zone)</span>
-        <span class="version-pill" style="color: #ef4444; border-color: #ef444455">${data.defect.length_pct}% TTL</span>
+      <div class="card-title">
+        <span><span class="segment-dot defect"></span>Defect void</span>
+        <span class="metric-val highlight-error">${data.defect.length_pct}%</span>
       </div>
-      <div class="metric-row">
-        <span class="metric-label">Gap Length:</span>
-        <span class="metric-val highlight-rose">${data.defect.length_mm} mm</span>
-      </div>
-      <div class="metric-row">
-        <span class="metric-label">Defect Z Span:</span>
-        <span class="metric-val">${data.planes.defect_start.z_coord} mm to ${data.planes.defect_end.z_coord} mm</span>
-      </div>
-      <div class="metric-row">
-        <span class="metric-label">Excised Bone Volume:</span>
-        <span class="metric-val">${data.defect.volume_cm3} cm³</span>
+      <div>
+        <div class="metric-row">
+          <span class="metric-label">Gap length</span>
+          <span class="metric-val highlight-error">${data.defect.length_mm} mm</span>
+        </div>
+        <div class="metric-row">
+          <span class="metric-label">Defect Z span</span>
+          <span class="metric-val">${data.planes.defect_start.z_coord} to ${data.planes.defect_end.z_coord} mm</span>
+        </div>
+        <div class="metric-row">
+          <span class="metric-label">Excised volume</span>
+          <span class="metric-val">${data.defect.volume_cm3} cm³</span>
+        </div>
       </div>
     `;
     els.segmentCards.appendChild(defectCard);
 
-    // Setup master zip download button & 3-stage transport toggle
-    if (data.transport_stages) {
-      const gapDisplay = Number(Number(data.transport_stages.docking_gap_mm).toFixed(2));
-      els.btnStage3.textContent = `Stage 3 (${gapDisplay}mm)`;
-      els.transportStageToggle.style.display = 'flex';
-      state.activeTransportStage = 'stage_1';
-      els.transportStageToggle.querySelectorAll('[data-stage]').forEach((btn) => {
-        btn.classList.toggle('active', btn.dataset.stage === 'stage_1');
+    if (data.transport_phases && data.transport_phases.phases) {
+      const tp = data.transport_phases;
+      const p1 = tp.phases.phase_1;
+      const p2 = tp.phases.phase_2;
+      const p3 = tp.phases.phase_3;
+      const p3PctText = Number(Number(tp.phase3_pct).toFixed(1));
+
+      els.btnPhase3.textContent = `Phase 3 (${p3PctText}%)`;
+      els.transportPhaseToggle.style.display = 'flex';
+      state.activeTransportPhase = 'phase_1';
+      els.transportPhaseToggle.querySelectorAll('[data-phase]').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.phase === 'phase_1');
       });
+
+      els.btnDownloadZipPhase1.href = p1.zip_download_url;
+      els.btnDownloadZipPhase1.download = p1.zip_filename;
+      els.btnDownloadZipPhase1.textContent = 'Download Phase 1 ZIP (0%)';
+
+      els.btnDownloadZipPhase2.href = p2.zip_download_url;
+      els.btnDownloadZipPhase2.download = p2.zip_filename;
+      els.btnDownloadZipPhase2.textContent = 'Download Phase 2 ZIP (50%)';
+
+      els.btnDownloadZipPhase3.href = p3.zip_download_url;
+      els.btnDownloadZipPhase3.download = p3.zip_filename;
+      els.btnDownloadZipPhase3.textContent = `Download Phase 3 ZIP (${p3PctText}%)`;
     } else {
-      els.transportStageToggle.style.display = 'none';
+      els.transportPhaseToggle.style.display = 'none';
     }
-    els.btnDownloadZip.href = data.zip_archive.download_url;
+
     els.tabBtn3.classList.remove('disabled');
   }
 
-  function selectTransportStage(stageKey) {
-    if (!state.sliceData || !state.sliceData.transport_stages) return;
-    const stages = state.sliceData.transport_stages;
-    const dz = Number((stages.dz && stages.dz[stageKey]) || 0);
-    state.activeTransportStage = stageKey;
+  function selectTransportPhase(phaseKey) {
+    if (!state.sliceData || !state.sliceData.transport_phases) return;
+    const phases = state.sliceData.transport_phases.phases;
+    const phaseInfo = phases && phases[phaseKey];
+    if (!phaseInfo) return;
 
-    els.transportStageToggle.querySelectorAll('[data-stage]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.stage === stageKey);
+    state.activeTransportPhase = phaseKey;
+    els.transportPhaseToggle.querySelectorAll('[data-phase]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.phase === phaseKey);
     });
 
-    viewer.setTransportDisplacement(dz);
-    const maxBound = Math.max(120, Math.ceil(Math.abs(dz)));
-    els.transportOffsetSlider.min = -maxBound;
-    els.transportOffsetSlider.max = maxBound;
-    els.transportOffsetSlider.value = dz;
-    els.transportOffsetVal.textContent = `${dz >= 0 ? '+' : ''}${dz.toFixed(1)} mm`;
+    viewer.setTransportDisplacement(Number(phaseInfo.dz_mm || 0));
 
     const transportBtn = document.getElementById('btn-download-transport-stl');
-    if (transportBtn && stages.download_urls && stages.download_urls[stageKey]) {
-      transportBtn.href = stages.download_urls[stageKey];
-      if (stages.filenames && stages.filenames[stageKey]) {
-        transportBtn.download = stages.filenames[stageKey];
-      }
+    if (transportBtn) {
+      transportBtn.href = phaseInfo.download_url;
+      transportBtn.download = phaseInfo.stl_filename;
     }
   }
 
-  els.transportStageToggle.querySelectorAll('[data-stage]').forEach((btn) => {
-    btn.addEventListener('click', () => selectTransportStage(btn.dataset.stage));
+  els.transportPhaseToggle.querySelectorAll('[data-phase]').forEach((btn) => {
+    btn.addEventListener('click', () => selectTransportPhase(btn.dataset.phase));
   });
 
   els.btnStartNewCase.addEventListener('click', () => {
+    viewer.clearAllMeshes();
+    state.currentFile = null;
+    state.patientName = '';
+    state.rawGeometry = null;
+    state.alignedGeometry = null;
+    state.alignedFilename = null;
+    state.alignedMeshUrl = null;
+    state.sliceData = null;
+    state.activeTransportPhase = 'phase_1';
+
+    updateActiveBoneHeader();
+    els.fileInput.value = '';
+    els.metaCard.style.display = 'none';
+    els.alignmentCard.style.display = 'none';
+    els.transportPhaseToggle.style.display = 'none';
+    els.btnRunAlignment.disabled = true;
+    els.tabBtn2.classList.add('disabled');
+    els.tabBtn3.classList.add('disabled');
     switchTab(1);
-    els.transportStageToggle.style.display = 'none';
-    state.activeTransportStage = 'stage_1';
-    els.transportSliderHud.classList.remove('visible');
-    els.transportOffsetSlider.value = 0;
-    els.transportOffsetVal.textContent = "0.0 mm";
-    viewer.setTransportDisplacement(0.0);
   });
 
   /* ----------------------------------------------------
-     VIEWPORT CONTROLS & HUD
+     VIEWPORT TOOLBAR CONTROLS
   ---------------------------------------------------- */
   document.getElementById('view-front-btn').addEventListener('click', () => viewer.setView('anterior'));
   document.getElementById('view-side-btn').addEventListener('click', () => viewer.setView('lateral'));
@@ -846,23 +752,8 @@ document.addEventListener('DOMContentLoaded', () => {
     viewer.toggleLayer('wireframe', e.target.checked);
   });
 
-  // Distraction Osteogenesis Simulation Slider
-  els.transportOffsetSlider.addEventListener('input', (e) => {
-    const val = parseFloat(e.target.value);
-    els.transportOffsetVal.textContent = `${val >= 0 ? '+' : ''}${val.toFixed(1)} mm`;
-    viewer.setTransportDisplacement(val);
-  });
-
-  /* ----------------------------------------------------
-     LOADING OVERLAY HELPER
-  ---------------------------------------------------- */
-  function showLoading(show, message = "Processing...") {
+  function showLoading(show, message = 'Processing...') {
     els.loadingText.textContent = message;
     els.loadingOverlay.classList.toggle('active', show);
   }
-
-  // Pre-load default sample on startup for seamless immediate demonstration
-  setTimeout(() => {
-    loadSampleFile('Ashok_Right_Tibia.stl');
-  }, 400);
 });

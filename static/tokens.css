@@ -1,0 +1,64 @@
+/* AAFACT 2.0 Design System Tokens */
+:root {
+  /* Color Tokens */
+  --color-canvas: #14141B;
+  --color-surface-1: #1C1C25;
+  --color-surface-2: #252530;
+  --color-surface-3: #30303D;
+  --color-surface-well: #101117;
+  --color-overlay-scrim: #14141BCC;
+
+  --color-border-subtle: #393946;
+  --color-border-strong: #565665;
+
+  --color-text-primary: #F4F2FA;
+  --color-text-secondary: #C5C2D2;
+  --color-text-muted: #A6A3B5;
+  --color-text-disabled: #858293;
+
+  --color-action-primary: #A99BFF;
+  --color-action-primary-hover: #BDB2FF;
+  --color-action-on-primary: #171421;
+  --color-action-focus: #D8D1FF;
+
+  --color-selection-edge: #5FE0D9;
+  --color-selection-hover: #F5D36D;
+
+  --color-semantic-success: #68D99B;
+  --color-semantic-warning: #F4C96B;
+  --color-semantic-error: #FF6D91;
+  --color-semantic-info: #83BEFF;
+
+  --color-axis-x: #FF7777;
+  --color-axis-y: #73D99B;
+  --color-axis-z: #79AFFF;
+
+  /* Typography */
+  --font-sans: 'Manrope', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Spacing (4px base grid) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+
+  /* Radii */
+  --radius-well: 4px;
+  --radius-control: 8px;
+  --radius-card: 12px;
+
+  /* Control Sizing */
+  --control-height: 36px;
+  --control-min-height: 32px;
+  --sidebar-width: 344px;
+  --sidebar-min-width: 320px;
+  --sidebar-max-width: 360px;
+
+  /* Elevation & Motion */
+  --shadow-toolbar: 0 8px 24px #0006;
+  --transition-hover: 120ms cubic-bezier(.2, .8, .2, 1);
+  --transition-press: 80ms cubic-bezier(.2, .8, .2, 1);
+}
