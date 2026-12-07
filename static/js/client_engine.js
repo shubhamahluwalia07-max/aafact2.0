@@ -408,22 +408,90 @@
       }
     }
 
-    // Planar Capping (Produces solid watertight manifold)
+    // Ear-clipping planar capping (no centroid-fan vertices)
     if (cutSegments.length > 2) {
-      let cx = 0, cy = 0;
-      for (const seg of cutSegments) {
-        cx += seg[0][0] + seg[1][0];
-        cy += seg[0][1] + seg[1][1];
+      const keyPt = (p) => `${p[0].toFixed(4)},${p[1].toFixed(4)}`;
+      const adj = new Map();
+      for (const [a, b] of cutSegments) {
+        const ka = keyPt(a), kb = keyPt(b);
+        if (ka === kb) continue;
+        if (!adj.has(ka)) adj.set(ka, []);
+        adj.get(ka).push({ pt: b, key: kb });
       }
-      cx /= (cutSegments.length * 2);
-      cy /= (cutSegments.length * 2);
-      const center = [cx, cy, zCut];
+      const loops = [];
+      const visited = new Set();
+      for (const [startKey, edges] of adj.entries()) {
+        if (visited.has(startKey) || edges.length === 0) continue;
+        const loop = [];
+        let currKey = startKey;
+        let guard = 0;
+        while (currKey && !visited.has(currKey) && guard < cutSegments.length + 2) {
+          visited.add(currKey);
+          const nextList = adj.get(currKey);
+          if (!nextList || nextList.length === 0) break;
+          const next = nextList.shift();
+          loop.push([next.pt[0], next.pt[1]]);
+          currKey = next.key;
+          guard++;
+        }
+        if (loop.length >= 3) loops.push(loop);
+      }
 
-      for (const [pA, pB] of cutSegments) {
-        if (isAbove) {
-          outVerts.push(...center, ...pA, ...pB);
-        } else {
-          outVerts.push(...center, ...pB, ...pA);
+      const expectedNz = isAbove ? -1.0 : 1.0;
+      const pointInTri = (p, a, b, c) => {
+        const d1 = (p[0] - b[0]) * (a[1] - b[1]) - (a[0] - b[0]) * (p[1] - b[1]);
+        const d2 = (p[0] - c[0]) * (b[1] - c[1]) - (b[0] - c[0]) * (p[1] - c[1]);
+        const d3 = (p[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (p[1] - a[1]);
+        const hasNeg = (d1 < 0) || (d2 < 0) || (d3 < 0);
+        const hasPos = (d1 > 0) || (d2 > 0) || (d3 > 0);
+        return !(hasNeg && hasPos);
+      };
+
+      for (const poly of loops) {
+        let area = 0;
+        for (let i = 0; i < poly.length; i++) {
+          const p1 = poly[i], p2 = poly[(i + 1) % poly.length];
+          area += (p1[0] * p2[1] - p2[0] * p1[1]);
+        }
+        const pts = area < 0 ? poly.slice().reverse() : poly.slice();
+        const idx = pts.map((_, i) => i);
+        let iter = 0;
+        while (idx.length > 3 && iter < pts.length * pts.length) {
+          let earFound = false;
+          for (let i = 0; i < idx.length; i++) {
+            const iPrev = idx[(i - 1 + idx.length) % idx.length];
+            const iCurr = idx[i];
+            const iNext = idx[(i + 1) % idx.length];
+            const a = pts[iPrev], b = pts[iCurr], c = pts[iNext];
+            const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            if (cross <= 1e-9) continue;
+            let contains = false;
+            for (let j = 0; j < idx.length; j++) {
+              const k = idx[j];
+              if (k === iPrev || k === iCurr || k === iNext) continue;
+              if (pointInTri(pts[k], a, b, c)) { contains = true; break; }
+            }
+            if (!contains) {
+              if (expectedNz > 0) {
+                outVerts.push(a[0], a[1], zCut, b[0], b[1], zCut, c[0], c[1], zCut);
+              } else {
+                outVerts.push(a[0], a[1], zCut, c[0], c[1], zCut, b[0], b[1], zCut);
+              }
+              idx.splice(i, 1);
+              earFound = true;
+              break;
+            }
+          }
+          if (!earFound) break;
+          iter++;
+        }
+        if (idx.length === 3) {
+          const a = pts[idx[0]], b = pts[idx[1]], c = pts[idx[2]];
+          if (expectedNz > 0) {
+            outVerts.push(a[0], a[1], zCut, b[0], b[1], zCut, c[0], c[1], zCut);
+          } else {
+            outVerts.push(a[0], a[1], zCut, c[0], c[1], zCut, b[0], b[1], zCut);
+          }
         }
       }
     }
@@ -694,12 +762,11 @@
     const sanitize = (v, fb) => (String(v || '').trim().replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '')) || fb;
     const safePatient = sanitize(patient_name, 'Patient');
     const safeLat = sanitize(laterality, 'Right');
-    const safeAnat = sanitize(anatomy, 'Tibia');
 
-    const meta = `${safePatient}_${safeLat}_${safeAnat}_TTL${ttl_mm.toFixed(1)}mm_Def${defect_start_pct.toFixed(1)}-${defect_end_pct.toFixed(1)}pct_Cort${corticotomy_pct.toFixed(1)}pct`;
+    const basePrefix = `${safePatient}_${safeLat}`;
 
-    const prox_filename = `Proximal_${meta}.stl`;
-    const dist_filename = `Distal_${meta}.stl`;
+    const prox_filename = `${basePrefix}_Phase1_Proximal.stl`;
+    const dist_filename = `${basePrefix}_Phase1_Distal.stl`;
 
     const clearanceVal = Math.max(0.0, Number(clearance_value ?? 0.5));
     const unit = (String(clearance_unit || 'pct').toLowerCase() === 'mm') ? 'mm' : 'pct';
@@ -737,19 +804,23 @@
     const distUrl = URL.createObjectURL(new Blob([distStl], { type: 'model/stl' }));
 
     const phaseSpecs = [
-      { key: 'phase_1', label: 'Phase 1 (0%)', pct: 0.0, dz: dz_1, stlFn: `Transport_${meta}_Phase1_0pct_0.0mm.stl`, zipFn: `${meta}_Phase1_0pct_0.0mm.zip` },
-      { key: 'phase_2', label: 'Phase 2 (50%)', pct: 50.0, dz: dz_2, stlFn: `Transport_${meta}_Phase2_50pct_${Math.abs(dz_2).toFixed(1)}mm.stl`, zipFn: `${meta}_Phase2_50pct_${Math.abs(dz_2).toFixed(1)}mm.zip` },
-      { key: 'phase_3', label: `Phase 3 (${phase3_pct.toFixed(1)}%)`, pct: Math.round(phase3_pct * 100) / 100, dz: dz_3, stlFn: `Transport_${meta}_Phase3_${phase3_pct.toFixed(1)}pct_${Math.abs(dz_3).toFixed(1)}mm.stl`, zipFn: `${meta}_Phase3_${phase3_pct.toFixed(1)}pct_${Math.abs(dz_3).toFixed(1)}mm.zip` }
+      { key: 'phase_1', phaseName: 'Phase1', label: 'Phase 1 (0%)', pct: 0.0, dz: dz_1 },
+      { key: 'phase_2', phaseName: 'Phase2', label: 'Phase 2 (50%)', pct: 50.0, dz: dz_2 },
+      { key: 'phase_3', phaseName: 'Phase3', label: `Phase 3 (${phase3_pct.toFixed(1)}%)`, pct: Math.round(phase3_pct * 100) / 100, dz: dz_3 }
     ];
 
     const phasesOut = {};
     for (const sp of phaseSpecs) {
+      const proxFn = `${basePrefix}_${sp.phaseName}_Proximal.stl`;
+      const stlFn = `${basePrefix}_${sp.phaseName}_Transport.stl`;
+      const distFn = `${basePrefix}_${sp.phaseName}_Distal.stl`;
+      const zipFn = `${basePrefix}_${sp.phaseName}.zip`;
       const stlBytes = ClientEngine.createBinarySTL(translateVerticesZ(transVerts, sp.dz));
       const stlUrl = URL.createObjectURL(new Blob([stlBytes], { type: 'model/stl' }));
       const zipBytes = ClientEngine.createZipArchive([
-        { name: prox_filename, data: proxStl },
-        { name: sp.stlFn, data: stlBytes },
-        { name: dist_filename, data: distStl }
+        { name: proxFn, data: proxStl },
+        { name: stlFn, data: stlBytes },
+        { name: distFn, data: distStl }
       ]);
       const zipUrl = URL.createObjectURL(new Blob([zipBytes], { type: 'application/zip' }));
       phasesOut[sp.key] = {
@@ -757,9 +828,9 @@
         pct: sp.pct,
         dz_mm: Math.round(sp.dz * 10000) / 10000,
         abs_dz_mm: Math.round(Math.abs(sp.dz) * 10000) / 10000,
-        stl_filename: sp.stlFn,
+        stl_filename: stlFn,
         download_url: stlUrl,
-        zip_filename: sp.zipFn,
+        zip_filename: zipFn,
         zip_download_url: zipUrl
       };
     }
@@ -814,7 +885,7 @@
         distal: distGeo
       },
       transport_phases: {
-        meta,
+        meta: basePrefix,
         gap_mm: Math.round(gap_mm * 10000) / 10000,
         clearance_value: Math.round(clearanceVal * 10000) / 10000,
         clearance_unit: unit,

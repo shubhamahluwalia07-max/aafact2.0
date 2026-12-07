@@ -240,12 +240,11 @@ def process_bone_alignment(
 
     safe_patient = _sanitize_token(patient_name, "Patient")
     safe_lat = _sanitize_token(laterality, "Right")
-    safe_anat = _sanitize_token(anatomy, "Tibia")
-    aligned_filename = f"Aligned_{safe_patient}_{safe_lat}_{safe_anat}_TTL{ttl_mm:.1f}mm.stl"
+    aligned_filename = f"{safe_patient}_{safe_lat}_Aligned.stl"
     aligned_filepath = os.path.join(output_dir, aligned_filename)
 
-    # Export STL
-    norm_mesh.export(aligned_filepath)
+    # Export binary STL
+    norm_mesh.export(aligned_filepath, file_type='stl')
 
     meta.update({
         'method_used': method_used,

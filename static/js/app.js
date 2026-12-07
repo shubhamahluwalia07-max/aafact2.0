@@ -332,8 +332,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const safePatient = sanitizeToken(state.patientName, 'Patient');
       const safeLat = sanitizeToken(state.laterality, 'Right');
-      const safeAnat = sanitizeToken(state.anatomy, 'Tibia');
-      state.alignedFilename = `Aligned_${safePatient}_${safeLat}_${safeAnat}_TTL${res.ttl_mm.toFixed(1)}mm.stl`;
+      state.alignedFilename = `${safePatient}_${safeLat}_Aligned.stl`;
 
       const stlBytes = ClientEngine.createBinarySTL(res.geometry.attributes.position.array);
       const stlBlob = new Blob([stlBytes], { type: 'model/stl' });

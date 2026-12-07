@@ -3,6 +3,8 @@ numpy
 scipy
 trimesh
 manifold3d
+pymeshfix
 shapely
+mapbox-earcut
 networkx
 gunicorn>=21.2.0
